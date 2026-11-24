@@ -87,16 +87,26 @@ function resolveEvidencePackage(record: WalletCompetencyRecordView): WalletEvide
 }
 
 function walletFabricStatus(credential?: { ledgerAnchorStatus?: string | null; anchorStatus?: string }): string | null {
-  return credential?.ledgerAnchorStatus ?? credential?.anchorStatus ?? null;
+  const ledger = credential?.ledgerAnchorStatus ?? null;
+  const db = credential?.anchorStatus ?? null;
+  // Prefer a confirmed DB/ledger anchored state over a stale pre-anchor "pending" cache hit.
+  if (db === "anchored" || ledger === "anchored") return "anchored";
+  if (ledger === "revoked" || db === "revoked") return ledger === "revoked" ? ledger : "revoked";
+  return ledger ?? db ?? null;
 }
 
 function matchingCredential<T extends { skill: string; name: string }>(
   credentials: T[],
   competencyName: string,
 ): T | undefined {
-  return credentials.find(
-    (credential) => credential.skill === competencyName || credential.name === competencyName,
-  );
+  const target = competencyName.trim().toLowerCase();
+  return credentials.find((credential) => {
+    const skill = credential.skill.trim().toLowerCase();
+    const name = credential.name.trim().toLowerCase();
+    return skill === target
+      || name === target
+      || name === `${target} competency credential`;
+  });
 }
 
 function asEvidenceArray(value: unknown): Record<string, unknown>[] {
@@ -647,20 +657,45 @@ export function WalletLearningRecords() {
   const issuedCredential = activeRecord
     ? matchingCredential(credentials, activeRecord.competencyName)
     : undefined;
-  const credentialIssued = Boolean(issuedCredential);
+  const credentialIssued = Boolean(issuedCredential)
+    || Boolean(activeRecord?.evidencePackage?.credentialMetadata?.length);
   const zkpCommitment = issuedCredential?.assessmentCommitment?.circuitId === "score-threshold-v1"
     && issuedCredential.assessmentCommitment.scheme === "poseidon-bn254-v1"
     && issuedCredential.assessmentCommitment.version === 1
     ? issuedCredential.assessmentCommitment
     : null;
+
+  const fabricStatusForCompetency = (competencyName: string, metadata?: unknown): string | null => {
+    const matched = matchingCredential(credentials, competencyName);
+    if (matched) return walletFabricStatus(matched);
+    const rows = Array.isArray(metadata) ? metadata : [];
+    const meta = rows.find((row) => row && typeof row === "object") as Record<string, unknown> | undefined;
+    if (!meta) return null;
+    return walletFabricStatus({
+      ledgerAnchorStatus: typeof meta.ledgerAnchorStatus === "string" ? meta.ledgerAnchorStatus : null,
+      anchorStatus: typeof meta.anchor_status === "string"
+        ? meta.anchor_status
+        : typeof meta.anchorStatus === "string"
+          ? meta.anchorStatus
+          : undefined,
+    });
+  };
+
   const anchorByCompetencyId = Object.fromEntries(
     records.map((record) => [
       record.competencyId,
-      mapWalletAnchorStatus(walletFabricStatus(matchingCredential(credentials, record.competencyName))),
+      mapWalletAnchorStatus(
+        fabricStatusForCompetency(record.competencyName, record.evidencePackage?.credentialMetadata),
+      ),
     ]),
   );
   const activeAnchor = activeRecord
-    ? mapWalletAnchorStatus(walletFabricStatus(matchingCredential(credentials, activeRecord.competencyName)))
+    ? mapWalletAnchorStatus(
+      fabricStatusForCompetency(
+        activeRecord.competencyName,
+        activeRecord.evidencePackage?.credentialMetadata,
+      ),
+    )
     : null;
   const institutionApproved = /approv|attest|issued|verified/i.test(
     summary?.institutionReview.status ?? "",

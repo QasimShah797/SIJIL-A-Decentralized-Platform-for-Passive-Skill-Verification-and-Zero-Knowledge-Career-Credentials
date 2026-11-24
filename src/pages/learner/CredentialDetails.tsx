@@ -43,13 +43,17 @@ export default function CredentialDetails() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { user } = useAuth();
-  const { credentials, loading } = useCredentials();
+  const { credentials, loading, refresh } = useCredentials();
   const c = credentials.find((x) => x.id === decodeURIComponent(id || ""));
   const [repoEvidence, setRepoEvidence] = useState<RepoEvidence[]>([]);
   const [ledgerResult, setLedgerResult] = useState<LedgerVerifyResult | null>(null);
   const [history, setHistory] = useState<LedgerHistoryEntry[] | null>(null);
   const [historyAvailable, setHistoryAvailable] = useState<boolean | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const fabricPending = (c?.ledgerAnchorStatus ?? c?.anchorStatus) === "pending"
+    || (c?.ledgerAnchorStatus ?? c?.anchorStatus) === "failed"
+    || (c?.ledgerAnchorStatus ?? c?.anchorStatus) === "revocation_pending"
+    || ledgerResult?.status === "pending_anchor";
 
   useEffect(() => {
     if (!user || !c) return;
@@ -67,6 +71,7 @@ export default function CredentialDetails() {
     if (!c) return;
     setRefreshing(true);
     try {
+      await refresh();
       const [verification, chainHistory] = await Promise.all([
         verifyCredentialLedgerApi(c.id),
         fetchLedgerHistory(c.id),
@@ -83,6 +88,14 @@ export default function CredentialDetails() {
     if (!c) return;
     void refreshLedger();
   }, [c?.id]);
+
+  useEffect(() => {
+    if (!c || !fabricPending) return;
+    const timer = window.setInterval(() => {
+      void refreshLedger();
+    }, 12_000);
+    return () => window.clearInterval(timer);
+  }, [c?.id, fabricPending]);
 
   if (loading) {
     return (
@@ -106,17 +119,19 @@ export default function CredentialDetails() {
   }
 
   const totalSupporting = repoEvidence.length;
-  const anchorBadge = mapWalletAnchorStatus(ledgerResult?.status === "verified"
-    ? "anchored"
-    : ledgerResult?.status === "revoked"
-      ? "revoked"
-      : ledgerResult?.status === "pending_anchor"
-        ? "pending"
-        : ledgerResult?.checks?.anchor === "hash_mismatch"
-          ? "hash_mismatch"
-          : ledgerResult?.status === "ledger_unavailable"
-            ? "unavailable"
-            : c.ledgerAnchorStatus ?? c.anchorStatus);
+  const anchorBadge = mapWalletAnchorStatus(
+    ledgerResult?.status === "verified" || c.anchorStatus === "anchored" || c.ledgerAnchorStatus === "anchored"
+      ? "anchored"
+      : ledgerResult?.status === "revoked"
+        ? "revoked"
+        : ledgerResult?.status === "pending_anchor"
+          ? "pending"
+          : ledgerResult?.checks?.anchor === "hash_mismatch"
+            ? "hash_mismatch"
+            : ledgerResult?.status === "ledger_unavailable"
+              ? "unavailable"
+              : c.ledgerAnchorStatus ?? c.anchorStatus,
+  );
   const blockchainConfirmed = shareShowsVerified({
     ledgerStatus: ledgerResult?.status ?? null,
     detail: ledgerResult?.detail,

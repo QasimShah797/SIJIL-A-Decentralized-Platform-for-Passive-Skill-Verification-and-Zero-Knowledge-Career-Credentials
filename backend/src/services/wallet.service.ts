@@ -1153,7 +1153,7 @@ async function loadAggregatedWallet(userId: string): Promise<WalletCompetencyRec
     safeFetchRows("credentials", () =>
       db()
         .from("credentials")
-        .select("credential_uri, name, issuer_name, issuer_did, holder_did, valid_from, verification_status, attestation_status, skill_name")
+        .select("id, credential_uri, name, issuer_name, issuer_did, holder_did, valid_from, verification_status, attestation_status, skill_name, anchor_status, anchor_tx_id, anchored_at, credential_hash, revoke_status")
         .eq("user_id", userId),
     ),
   ]);

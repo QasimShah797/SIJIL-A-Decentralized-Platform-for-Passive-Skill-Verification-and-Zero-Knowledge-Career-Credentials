@@ -23,8 +23,8 @@ function envValue(name: string): string {
   return process.env[name]?.trim() ?? "";
 }
 
-const PROBE_ID = "sijil-readonly-gateway-probe";
-const PROBE_HASH = "0";
+const PROBE_ID = "00000000-0000-4000-8000-000000000001";
+const PROBE_HASH = "0000000000000000000000000000000000000000000000000000000000000000";
 
 function fail(message: string, extra?: string): never {
   console.error(`FAIL  ${message}`);

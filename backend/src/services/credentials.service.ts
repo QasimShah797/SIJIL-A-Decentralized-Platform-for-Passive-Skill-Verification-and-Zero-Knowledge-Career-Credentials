@@ -429,7 +429,13 @@ export class CredentialsService {
       const manifest = buildSelectiveDisclosureManifest(pendingSdClaims);
       document = attachSelectiveDisclosureToDocument(built.document, manifest) as unknown as Record<string, unknown>;
       sha256Hash = generateSha256Hash(canonicalizeJson(document));
-    } catch {
+    } catch (sdError) {
+      // Do not treat non-SD credentials as cryptographic selective disclosure.
+      console.error(JSON.stringify({
+        level: "error",
+        event: "credential_sd_attach_failed",
+        message: sdError instanceof Error ? sdError.message : String(sdError),
+      }));
       document = built.document as unknown as Record<string, unknown>;
       sha256Hash = built.sha256Hash;
       pendingSdClaims = [];

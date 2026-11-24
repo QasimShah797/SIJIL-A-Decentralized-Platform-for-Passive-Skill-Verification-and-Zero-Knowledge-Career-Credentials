@@ -17,6 +17,8 @@ import {
   type AnchorOutboxStore,
   type OutboxCredential,
 } from "./anchor-outbox";
+import { invalidateWalletLedgerStatus } from "./wallet-ledger-status";
+import { publicVerifyCache } from "./verify-cache";
 
 export {
   processAnchorBatch,
@@ -230,6 +232,9 @@ export const supabaseAnchorStore: AnchorOutboxStore = {
     if (claimToken) query = query.eq("anchor_claim_token", claimToken);
     const { error } = await query;
     if (error) throw schemaOrApp(error);
+    // Wallet badge cache may still hold a pre-anchor "pending" hit for this id+hash.
+    invalidateWalletLedgerStatus(id);
+    publicVerifyCache.invalidateCredential(id);
   },
 
   async claimAnchor(id, token, until) {

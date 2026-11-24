@@ -102,6 +102,8 @@ const envSchema = z.object({
   /** Break-glass only. Normal operation uses the sijil-app identity, not Org1 Admin. */
   FABRIC_ALLOW_ADMIN_IDENTITY: booleanFromEnv,
   TRUST_PROXY: booleanFromEnv,
+  /** When true, allow https://*.trycloudflare.com browser origins (Cloudflare Quick Tunnel demos). */
+  CORS_ALLOW_TRYCLOUDFLARE: booleanFromEnv,
 });
 
 const parsed = envSchema.safeParse({

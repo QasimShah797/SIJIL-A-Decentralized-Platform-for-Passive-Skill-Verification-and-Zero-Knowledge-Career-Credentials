@@ -21,8 +21,30 @@ app.use(helmet({
   crossOriginResourcePolicy: { policy: "cross-origin" },
   contentSecurityPolicy: env.NODE_ENV === "production" ? undefined : false,
 }));
+const configuredCorsOrigins = env.CORS_ORIGIN.split(",").map((origin) => origin.trim()).filter(Boolean);
+
+function isAllowedCorsOrigin(origin: string | undefined): boolean {
+  if (!origin) return true;
+  if (configuredCorsOrigins.includes(origin)) return true;
+  if (env.CORS_ALLOW_TRYCLOUDFLARE) {
+    try {
+      const url = new URL(origin);
+      if (url.protocol === "https:" && url.hostname.endsWith(".trycloudflare.com")) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 app.use(cors({
-  origin: env.CORS_ORIGIN.split(",").map((origin) => origin.trim()).filter(Boolean),
+  origin(origin, callback) {
+    if (isAllowedCorsOrigin(origin)) {
+      callback(null, true);
+      return;
+    }
+    callback(new Error(`CORS blocked for origin: ${origin}`));
+  },
   credentials: true,
 }));
 app.use((req: Request, res: Response, next: NextFunction) => {

@@ -49,13 +49,17 @@ function zkpArtifactPlugin(root: string): Plugin {
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => ({
   server: {
-    host: "::",
+    host: "0.0.0.0",
     port: 8080,
-    allowedHosts: [".app.github.dev", ".github.dev", "localhost"],
+    // Cloudflare Quick Tunnels + Codespaces hosts
+    allowedHosts: [".trycloudflare.com", ".app.github.dev", ".github.dev", "localhost"],
     proxy: {
+      // Teammates hit the tunnel origin only; Vite forwards API to the local backend.
+      // Fabric peer/CA ports are never published through this proxy.
       "/api": {
-        target: "http://localhost:5000",
+        target: "http://127.0.0.1:5000",
         changeOrigin: true,
+        ws: true,
       },
     },
     hmr: {

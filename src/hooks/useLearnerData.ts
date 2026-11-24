@@ -188,6 +188,13 @@ export function useDeclaredSkills() {
   return { skills, loading, refresh, addSkill, removeSkill, updateSkill };
 }
 
+const ANCHOR_POLL_MS = 12_000;
+
+function credentialAwaitingFabric(credential: CredentialView): boolean {
+  const status = credential.ledgerAnchorStatus ?? credential.anchorStatus ?? null;
+  return status === "pending" || status === "failed" || status === "revocation_pending";
+}
+
 export function useCredentials() {
   const { userId } = useStableUserIds();
   const [credentials, setCredentials] = useState<CredentialView[]>([]);
@@ -214,8 +221,26 @@ export function useCredentials() {
 
   useEffect(() => {
     hasLoadedRef.current = false;
-    refresh();
+    void refresh();
   }, [refresh]);
+
+  const awaitingFabric = credentials.some(credentialAwaitingFabric);
+
+  // Keep Fabric badge current while any wallet credential is still awaiting anchor/revoke.
+  useEffect(() => {
+    if (!userId || !awaitingFabric) return;
+    const timer = window.setInterval(() => {
+      void refresh();
+    }, ANCHOR_POLL_MS);
+    const onFocus = () => {
+      void refresh();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [userId, awaitingFabric, refresh]);
 
   return { credentials, loading, refresh };
 }

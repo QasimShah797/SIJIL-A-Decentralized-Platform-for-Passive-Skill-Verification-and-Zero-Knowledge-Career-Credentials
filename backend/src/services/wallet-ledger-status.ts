@@ -47,7 +47,10 @@ export async function resolveWalletLedgerAnchorStatus(
   }
 
   const cached = cache.get(row.id, hash);
-  if (cached) return cached;
+  // Never keep a pre-anchor cache hit after Supabase already records anchored.
+  if (cached && !(dbStatus === "anchored" && cached === "pending")) {
+    return cached;
+  }
 
   let status: WalletLedgerAnchorStatus;
   try {
