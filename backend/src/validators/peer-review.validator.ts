@@ -30,8 +30,8 @@ export const alternatePeerReviewInviteSchema = z.object({
 
 export const submitPeerReviewSchema = z.object({
   token: z.string().min(16),
-  rating: z.number().int().min(1).max(5),
-  feedback: z.string().min(1).max(5000),
+  rating: z.number().int().min(1).max(5).optional(),
+  feedback: z.string().trim().min(1).max(5000),
   recommendation: z.enum([
     CONTEXT_RECOMMENDATION.SUPPORT,
     CONTEXT_RECOMMENDATION.NEEDS_MORE,

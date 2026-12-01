@@ -23,6 +23,7 @@ import { canReadLearnerData, type AuthCaller } from "./learner-access";
 import { DIRECT_RECRUITER_SHARE, directRecipientId, isAllRecruiterShare, shareVisibleToRecruiter } from "./share-directory";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { redactExactValues, recruiterShareExactPreferences } from "../utils/exact-value-redaction";
+import { recruiterEvidenceForPresentation } from "./recruiter-evidence-details";
 import { hasValidSharedPayloadSignature } from "./shared-zkp-verification";
 import {
   DEFAULT_DISCLOSURE_PREFERENCES,
@@ -186,7 +187,8 @@ function mapWalletShare(
   const selectedFields = Array.isArray(row.selected_fields)
     ? row.selected_fields.filter((item): item is string => typeof item === "string")
     : [];
-  const disclosedFields = flattenDisclosedPayload(payload);
+  const { recruiterEvidenceDetails: _detailSnapshot, ...claimPayload } = payload;
+  const disclosedFields = flattenDisclosedPayload(claimPayload);
   if (disclosedFields.length === 0 && Object.keys(payload).length === 0) return null;
 
   const competency = asRecord(payload.competency);
@@ -657,7 +659,9 @@ async function redactShareRows<T extends Record<string, unknown>>(
       && !hasValidSharedPayloadSignature(row)) continue;
     if (payload && isAllRecruiterShare(payload) && payload.recruiterEvidenceConsent === "selected-details-v1") {
       const { privateResults: _privateResults, ...disclosedFields } = payload;
-      out.push({ ...row, disclosed_payload: redactExactValues(disclosedFields, recruiterShareExactPreferences(payload), asOf) });
+      const redacted = redactExactValues(disclosedFields, recruiterShareExactPreferences(payload), asOf);
+      const details = recruiterEvidenceForPresentation(payload, asText(row.competency_id) ?? "", row.selected_fields);
+      out.push({ ...row, disclosed_payload: details ? { ...redacted, recruiterEvidenceDetails: details } : redacted });
       continue;
     }
     const learnerId = learnerIdOf(row) ?? "";

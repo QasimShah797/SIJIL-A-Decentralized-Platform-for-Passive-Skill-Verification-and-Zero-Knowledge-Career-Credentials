@@ -2492,7 +2492,10 @@ export async function syncLearnerMoodleActivities(
         grade,
         gradeMax,
         gradeFormatted: gradeDisplay(grade, gradeMax),
-        raw: isMoodleGradeRestricted(item) ? { gradehidden: true } : item,
+        raw: {
+          ...(isMoodleGradeRestricted(item) ? { gradehidden: true } : item),
+          _source: "gradereport_user_get_grade_items",
+        },
       });
     }
   }

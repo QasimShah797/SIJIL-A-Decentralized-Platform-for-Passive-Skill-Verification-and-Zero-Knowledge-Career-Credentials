@@ -22,6 +22,7 @@ import {
 } from "../utils/evidence-hash";
 import { publicVerifyCache, shouldCacheVerifyResult } from "./verify-cache";
 import { generateSha256Hash } from "../utils/generateHash";
+import { findCredentialCompetency, loadCredentialVersion, signedVersionEvidence } from "./public-evidence.service";
 
 const uuidSchema = z.string().uuid();
 
@@ -134,26 +135,39 @@ async function loadEvidenceIntegrity(row: CredentialRow): Promise<{
   unavailable: boolean;
   legacy: boolean;
 }> {
-  const skillName = row.skill_name;
-  if (!skillName) {
+  const document = row.credential_document as Record<string, unknown> | null;
+  const subject = document?.credentialSubject as Record<string, unknown> | undefined;
+  if (subject?.competencyVersion) {
+    const storedHashes = Array.isArray(subject.evidenceHashes) ? subject.evidenceHashes : [];
+    try {
+      const binding = signedVersionEvidence(subject, await loadCredentialVersion(row));
+      return { storedHashes, liveHashes: binding ? [binding.fingerprint] : [], mismatch: !binding, unavailable: false, legacy: false };
+    } catch (error) {
+      if (!(error instanceof AppError) || error.statusCode !== 503) throw error;
+      return { storedHashes, liveHashes: [], mismatch: false, unavailable: true, legacy: false };
+    }
+  }
+  if (!row.skill_name) {
     return computeLiveEvidenceIntegrity([], row.credential_document, downloadSkillEvidenceObject);
   }
 
-  const { data: skill } = await supabaseService.client
+  const { data: skills, error: skillError } = await supabaseService.client
     .from("declared_skills")
-    .select("id")
-    .eq("user_id", row.user_id)
-    .eq("name", skillName)
-    .maybeSingle();
+    .select("id, name")
+    .eq("user_id", row.user_id);
 
-  const skillId = typeof skill?.id === "string" ? skill.id : null;
+  const skillId = findCredentialCompetency(row, skills ?? []);
+  if (skillError || !skillId) {
+    return { storedHashes: null, liveHashes: [], mismatch: false, unavailable: true, legacy: false };
+  }
   let query = supabaseService.client
     .from("supporting_records")
     .select("content_hash, source, title, url")
-    .eq("user_id", row.user_id);
-  if (skillId) query = query.eq("skill_id", skillId);
+    .eq("user_id", row.user_id).eq("skill_id", skillId);
+  if (typeof document?.validFrom === "string") query = query.lte("created_at", document.validFrom);
 
-  const { data: records } = await query;
+  const { data: records, error } = await query;
+  if (error) return { storedHashes: null, liveHashes: [], mismatch: false, unavailable: true, legacy: false };
   return computeLiveEvidenceIntegrity(
     (records ?? []).map((item) => ({
       content_hash: typeof item.content_hash === "string" ? item.content_hash : null,

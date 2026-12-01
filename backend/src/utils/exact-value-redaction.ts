@@ -120,7 +120,7 @@ export function redactExactValues(
   // Strip any client- or legacy-supplied marker. Recipient payloads do not need
   // exactValueDisclosure metadata for verification or rendering — redaction is
   // enforced by removing the values themselves.
-  const { exactValueDisclosure: _ignored, recruiterEvidenceConsent: _consent, ...rest } = payload;
+  const { exactValueDisclosure: _ignored, recruiterEvidenceConsent: _consent, recruiterEvidenceDetails: _details, ...rest } = payload;
   const githubPrivate = hasPrivateGithubMode(rest);
   return walk(rest, {
     ...prefs,

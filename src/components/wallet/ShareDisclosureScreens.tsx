@@ -7,6 +7,8 @@ import {
   CalendarDays,
   Check,
   ClipboardList,
+  CodeXml,
+  Landmark,
   Eye,
   Github,
   GraduationCap,
@@ -25,6 +27,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import "./share-disclosure.css";
+import "./public-link-preview.css";
 
 export type DisclosureFieldId =
   | "learner_name"
@@ -71,7 +74,7 @@ export const PUBLIC_DISCLOSURE_FIELDS: DisclosureField[] = [
   { id: "competency_name", label: "Competency Title (e.g., Java Programming)", description: "", icon: <Award className="h-4 w-4" /> },
   { id: "timestamps", label: "Issue Date", description: "", icon: <CalendarDays className="h-4 w-4" /> },
   { id: "verification_status", label: "Digital Signature (Verified)", description: "", icon: <ShieldCheck className="h-4 w-4" /> },
-  { id: "credential_metadata", label: "Blockchain Anchor (On-chain)", description: "", icon: <Link2 className="h-4 w-4" /> },
+  { id: "credential_metadata", label: "Credential Metadata", description: "", icon: <Link2 className="h-4 w-4" /> },
   { id: "github_evidence", label: "GitHub Evidence (Summary only)", description: "", icon: <Github className="h-4 w-4" /> },
   { id: "lms_evidence", label: "Moodle Learning (Summary only)", description: "", icon: <GraduationCap className="h-4 w-4" /> },
   { id: "practical_task_result", label: "Practical Assessment (Summary only)", description: "", icon: <ClipboardList className="h-4 w-4" /> },
@@ -112,13 +115,6 @@ const ALL_PRESENT_AVAILABILITY: EvidenceShareAvailability = {
   lms_evidence: { present: true, privateAllowed: true, privateBlockedReason: null },
   peer_reviews: { present: true, privateAllowed: true, privateBlockedReason: null },
 };
-
-function privatePreviewLabel(result: PrivateResultPreview | undefined): string {
-  if (!result) return "Private check on share · exact values hidden";
-  if (result.status === "preparing") return "Private check on share · exact values hidden";
-  if (result.status === "confirmed") return `${result.label} · ${result.detailHidden}`;
-  return result.label;
-}
 
 const EVIDENCE_CARDS: Array<{
   id: keyof EvidenceModes;
@@ -227,8 +223,8 @@ export function RecruiterShareDisclosure({
   const labels: Record<keyof EvidenceModes, { title: string; preview?: string; description: string }> = {
     practical_task_result: { title: "Assessment (Practical Task)", preview: "Assessment (Practical)", description: "Share hands-on task result and score." },
     github_evidence: { title: "GitHub Activity", description: "Share repository details and your contributor activity." },
-    lms_evidence: { title: "Moodle Activity", description: "Share course completion and assignment status." },
-    peer_reviews: { title: "Peer Review", description: "Share feedback from trainers and peers (Moodle or GitHub)." },
+    lms_evidence: { title: "Moodle Activity", description: "Share released Moodle grades, including exact marks." },
+    peer_reviews: { title: "Peer Review", description: "Share validated reviewer identities and feedback from Moodle or GitHub." },
   };
   const identityPreview = [
     { label: "Learner", value: learnerName },
@@ -304,7 +300,10 @@ export function RecruiterShareDisclosure({
               ))}
             </div>
           ) : (
-            <p className="sd-card-sub">SIJIL recruiters will see the available details for each evidence source you selected, including any exact values shown in the preview.</p>
+            <div className="sd-card-sub">
+              <p>SIJIL recruiters will see the evidence selected for each credential.</p>
+              <p className="mt-2">Moodle Activity shares released grades and exact marks. Peer Review shares validated feedback and available reviewer names. Selecting both can show teacher feedback alongside the grade.</p>
+            </div>
           )}
           {evidenceStatus === "loading" && <p className="sd-card-sub" role="status">Checking linked evidence…</p>}
           {evidenceStatus === "error" && (
@@ -379,49 +378,150 @@ function DisclosureSwitch({ label, description, icon, checked, disabled, onChang
 export function PublicLinkDisclosure({
   skillName,
   learnerName,
+  credentialId,
+  credentialStatus = "Issued",
+  anchorStatus,
   issuedAt,
   selectedFields,
   onChangeFields,
-  evidenceModes,
-  onChangeEvidenceModes,
-  evidenceAvailability = ALL_PRESENT_AVAILABILITY,
-  privateResults = [],
+  issuedEvidence,
+  publicEvidence,
+  onChangePublicEvidence,
+  evidenceAvailability,
+  evidenceLoading,
+  evidenceError,
+  onRetryEvidence,
+  readOnly = false,
   issuerSignatureStatus = "unknown",
+  credentialVerified,
   onCancel,
   onCreate,
   creating,
 }: {
   skillName: string;
   learnerName: string;
+  credentialId?: string;
+  credentialStatus?: string;
+  anchorStatus?: string | null;
   issuedAt?: string | null;
   selectedFields: string[];
-  onChangeFields: (next: string[]) => void;
-  evidenceModes: EvidenceModes;
-  onChangeEvidenceModes: (next: EvidenceModes) => void;
+  onChangeFields?: (next: string[]) => void;
+  issuedEvidence: Array<keyof EvidenceModes>;
+  publicEvidence: Array<keyof EvidenceModes>;
+  onChangePublicEvidence?: (next: Array<keyof EvidenceModes>) => void;
+  evidenceLoading?: boolean;
+  evidenceError?: boolean;
+  onRetryEvidence?: () => void;
+  readOnly?: boolean;
   evidenceAvailability?: EvidenceShareAvailability;
-  privateResults?: PrivateResultPreview[];
   issuerSignatureStatus?: "valid" | "invalid" | "missing" | "unknown";
+  credentialVerified?: boolean;
   expiresInDays?: number;
   onExpiresChange?: (days: 7 | 30 | 90) => void;
   accessCodeOn?: boolean;
   onAccessCodeChange?: (next: boolean) => void;
-  onCancel: () => void;
-  onCreate: () => void;
+  onCancel?: () => void;
+  onCreate?: () => void;
   creating?: boolean;
 }) {
   const selected = new Set(selectedFields);
-  const resultByType = new Map(privateResults.map((item) => [item.claimType, item]));
-  const visibleCards = EVIDENCE_CARDS.filter((card) => evidenceAvailability[card.id]?.present);
+
+  const anchored = anchorStatus === "anchored";
+  const signatureValid = issuerSignatureStatus === "valid";
+  const active = !/revoked|expired|invalid|pending/i.test(credentialStatus);
+  const verified = signatureValid && anchored && active && credentialVerified !== false;
+  const includedCards = ["github_evidence", "lms_evidence", "practical_task_result", "peer_reviews"]
+    .flatMap((id) => EVIDENCE_CARDS.filter((card) => card.id === id && (readOnly ? publicEvidence.includes(card.id) : issuedEvidence.includes(card.id) || evidenceAvailability?.[card.id]?.present)));
+  const statusRows = [
+    { label: "Digital Signature", value: signatureValid ? "Signature is valid" :
+      issuerSignatureStatus === "unknown" ? "Verification pending" :
+      issuerSignatureStatus === "missing" ? "Signature unavailable" : "Signature is invalid", confirmed: signatureValid },
+    { label: "Blockchain Anchor", value: anchored ? "Anchored on-chain" :
+      anchorStatus === "pending" ? "Anchor pending" : anchorStatus === "failed" ? "Anchor failed" : "Anchor unconfirmed", confirmed: anchored },
+    { label: "Credential Status", value: verified ? "Active" : credentialStatus, confirmed: verified },
+  ];
+
   return (
     <TooltipProvider delayDuration={200}>
-      <div className="sd-page">
-        <nav className="sd-crumb" aria-label="Breadcrumb">
-          <span>My Wallet</span><span>›</span>
-          <span>{skillName} Credential</span><span>›</span>
-          <strong>Create Public Link</strong>
-        </nav>
-
-        <div className="sd-grid sd-grid-public">
+      <div className="sd-page public-link-preview">
+        <header className="plp-header">
+          <span className="plp-brand"><ShieldCheck aria-hidden="true" /> SIJIL</span>
+          <span className="plp-tag"><ShieldCheck aria-hidden="true" /> Public Verification</span>
+        </header>
+        <div className="plp-banner">
+          <span className="plp-seal" aria-hidden="true">{verified ? <Check /> : <ShieldCheck />}</span>
+          <h1>{verified ? "Verified Competency Credential" : "Competency Credential"}</h1>
+          <Award className="plp-banner-art" aria-hidden="true" />
+        </div>
+        <div className="plp-grid">
+          <section className="plp-card" aria-label="Public credential preview">
+            <div className="plp-identity">
+              <span className="plp-code"><CodeXml aria-hidden="true" /></span>
+              <div><h2>{selected.has("competency_name") ? skillName : "Competency Credential"}</h2><p>SIJIL Digital Credential</p></div>
+              {!verified && (
+                <span className="plp-tag">
+                  <ShieldCheck aria-hidden="true" />
+                  {credentialStatus}
+                </span>
+              )}
+            </div>
+            <dl className="plp-metadata">
+              <div><Landmark aria-hidden="true" /><span><dt>Issued By</dt><dd>SIJIL</dd></span></div>
+              {selected.has("timestamps") && <div><CalendarDays aria-hidden="true" /><span><dt>Issued On</dt><dd>{formatDate(issuedAt)}</dd></span></div>}
+              <div><Award aria-hidden="true" /><span><dt>Credential Type</dt><dd>Competency</dd></span></div>
+              {credentialId && selected.has("credential_metadata") && <div><Link2 aria-hidden="true" /><span><dt>Credential ID</dt><dd>{credentialId}</dd></span></div>}
+              {selected.has("learner_name") && <div><UserRound aria-hidden="true" /><span><dt>Learner Name</dt><dd>{learnerName}</dd></span></div>}
+            </dl>
+            <h3>{readOnly ? "Evidence Included" : "Evidence Preview"}</h3>
+            {evidenceLoading ? <p role="status">Checking issued evidence…</p>
+            : evidenceError ? <div role="alert" className="space-y-2">
+              <p>Could not load the selected credential’s issued evidence.</p>
+              <button type="button" className="sd-btn sd-btn-ghost" onClick={onRetryEvidence}>Retry evidence check</button>
+            </div>
+            : includedCards.length ? <div className="plp-evidence">
+              {includedCards.map((card) => {
+                const included = publicEvidence.includes(card.id);
+                const issued = issuedEvidence.includes(card.id);
+                return <div key={card.id}>
+                  {card.icon}<strong>{card.title}</strong>
+                  {included ? <>
+                    <span className="plp-indicator is-confirmed"><Check aria-hidden="true" /></span>
+                    <small>Included</small>
+                  </> : <small>{issued ? "Available in this credential" : "Current evidence requires a new credential version"}</small>}
+                  {!readOnly && issued && <label className="plp-presence-control">
+                    <input type="checkbox" checked={included} onChange={() => onChangePublicEvidence?.(
+                      included ? publicEvidence.filter((id) => id !== card.id) : [...publicEvidence, card.id],
+                    )} />
+                    <span>Show presence publicly<span className="sr-only"> for {card.title}</span></span>
+                  </label>}
+                </div>;
+              })}
+            </div> : <p>{readOnly ? "No evidence categories were disclosed." : "No evidence is recorded in this credential."}</p>}
+            <aside className="plp-note">
+              <Info aria-hidden="true" />
+              <div><strong>Note</strong><p>Public links show evidence categories only. Detailed evidence is available through authorized SIJIL recruiter sharing.</p></div>
+            </aside>
+            {!readOnly && <div className="plp-actions">
+              <button type="button" className="sd-btn sd-btn-ghost" onClick={onCancel}>Cancel</button>
+              <button type="button" className="sd-btn sd-btn-primary" disabled={creating || evidenceLoading || evidenceError || selectedFields.length === 0} onClick={onCreate}>
+                <Link2 aria-hidden="true" /> {creating ? "Creating…" : "Create Public Link"}
+              </button>
+            </div>}
+          </section>
+          <aside className="plp-card plp-status">
+            <h2>Verification Status</h2>
+            <ul>{statusRows.map((item) => (
+              <li key={item.label}>
+                <span className={item.confirmed ? "plp-indicator is-confirmed" : "plp-indicator"}>
+                  {item.confirmed ? <Check aria-hidden="true" /> : <Info aria-hidden="true" />}
+                </span>
+                <div><strong>{item.label}</strong><p>{item.value}</p></div>
+              </li>
+            ))}</ul>
+          </aside>
+        </div>
+        {!readOnly && <details className="plp-settings">
+          <summary>Sharing settings</summary>
           <section className="sd-card sd-card-tall">
             <div className="sd-panel-head">
               <span className="sd-panel-icon"><Lock className="h-4 w-4" /></span>
@@ -432,7 +532,7 @@ export function PublicLinkDisclosure({
             </div>
 
             <div className="sd-options sd-options-public" style={{ marginBottom: 14 }}>
-              {(["learner_name", "competency_name", "timestamps"] as DisclosureFieldId[]).map((id) => {
+              {(["learner_name", "competency_name", "timestamps", "credential_metadata"] as DisclosureFieldId[]).map((id) => {
                 const field = PUBLIC_DISCLOSURE_FIELDS.find((item) => item.id === id)!;
                 const on = selected.has(field.id);
                 return (
@@ -441,7 +541,7 @@ export function PublicLinkDisclosure({
                     type="button"
                     className={`sd-option sd-option-public ${on ? "is-on" : ""}`}
                     aria-pressed={on}
-                    onClick={() => onChangeFields(toggleField(selectedFields, field.id))}
+                    onClick={() => onChangeFields?.(toggleField(selectedFields, field.id))}
                   >
                     <span className={`sd-box-check ${on ? "is-on" : ""}`} aria-hidden="true">
                       {on ? <Check className="h-3.5 w-3.5" /> : null}
@@ -453,161 +553,8 @@ export function PublicLinkDisclosure({
               })}
             </div>
 
-            <div className="sd-evidence-cards">
-              {visibleCards.length === 0 ? (
-                <p className="sd-card-sub">No linked evidence is available to share for this credential.</p>
-              ) : null}
-              {visibleCards.map((card) => {
-                const mode = evidenceModes[card.id];
-                const avail = evidenceAvailability[card.id];
-                const privateDisabled = !avail.privateAllowed;
-                return (
-                  <article key={card.id} className="sd-evidence-card">
-                    <div className="sd-evidence-head">
-                      <span className="sd-option-icon">{card.icon}</span>
-                      <div className="min-w-0 flex-1">
-                        <div className="sd-evidence-title-row">
-                          <strong>{card.title}</strong>
-                          <InfoTip text={card.tooltip} />
-                        </div>
-                        {ZKP_UI_ENABLED && privateDisabled && avail.privateBlockedReason ? (
-                          <span className="mt-1 block text-xs text-[#64748b]">{avail.privateBlockedReason}</span>
-                        ) : null}
-                      </div>
-                    </div>
-                    <div className="sd-radio-group" role="radiogroup" aria-label={card.title}>
-                      {(
-                        [
-                          ["details", "Share details"],
-                          ["private", "Show result privately"],
-                          ["omit", "Don't share"],
-                        ] as const
-                      ).filter(([value]) => ZKP_UI_ENABLED || value !== "private").map(([value, label]) => {
-                        const disabled = value === "private" && privateDisabled;
-                        return (
-                          <label
-                            key={value}
-                            className={`sd-radio ${mode === value ? "is-on" : ""} ${disabled ? "is-disabled opacity-60" : ""}`}
-                          >
-                            <input
-                              type="radio"
-                              name={`public-evidence-${card.id}`}
-                              checked={mode === value}
-                              disabled={disabled}
-                              onChange={() => {
-                                if (disabled) return;
-                                onChangeEvidenceModes({ ...evidenceModes, [card.id]: value });
-                              }}
-                            />
-                            <span>
-                              {label}
-                              {value === "private" ? <Lock className="ml-1 inline h-3.5 w-3.5" /> : null}
-                            </span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
           </section>
-
-          <aside className="sd-card sd-card-tall">
-            <div className="sd-panel-head">
-              <span className="sd-panel-icon"><Eye className="h-4 w-4" /></span>
-              <div>
-                <h2 className="sd-card-title">Preview – Public Link</h2>
-                <p className="sd-card-sub" style={{ marginBottom: 0 }}>This is how your credential will look to anyone with the link.</p>
-              </div>
-            </div>
-
-            <div className="sd-public-preview">
-              <div className="sd-preview-head">
-                <span className="sd-cred-chip-icon" aria-hidden="true">{"</>"}</span>
-                <div>
-                  <strong>{skillName} Competency</strong>
-                  <span>SIJIL Digital Credential</span>
-                </div>
-                <span className="sd-active">Active</span>
-              </div>
-
-              <div className="sd-verify-bar">
-                {issuerSignatureStatus === "valid" ? (
-                  <span><Check className="h-3.5 w-3.5 text-[#16a34a]" /> Digitally Signed</span>
-                ) : (
-                  <span>Signature {issuerSignatureStatus === "unknown" ? "pending check" : issuerSignatureStatus}</span>
-                )}
-                <span>Not anchored</span>
-              </div>
-
-              <div className="sd-public-fields">
-                {selected.has("learner_name") ? (
-                  <div className="sd-public-field">
-                    <UserRound className="h-4 w-4" />
-                    <div>
-                      <p className="sd-public-label">Learner Name</p>
-                      <p className="sd-public-value">{learnerName}</p>
-                    </div>
-                  </div>
-                ) : null}
-                {selected.has("timestamps") ? (
-                  <div className="sd-public-field">
-                    <CalendarDays className="h-4 w-4" />
-                    <div>
-                      <p className="sd-public-label">Issue Date</p>
-                      <p className="sd-public-value">{formatDate(issuedAt)}</p>
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-
-              <div className="sd-evidence-block">
-                <p className="sd-evidence-title">Evidence Overview</p>
-                {visibleCards.map((card) => {
-                  const mode = evidenceModes[card.id];
-                  if (mode === "omit") return null;
-                  if (mode === "details") {
-                    return (
-                      <div key={card.id} className="sd-public-field">
-                        {card.icon}
-                        <div>
-                          <p className="sd-public-label">{card.title}</p>
-                          <p className="sd-public-value">Summary shared</p>
-                        </div>
-                      </div>
-                    );
-                  }
-                  const result = resultByType.get(card.claimType);
-                  return (
-                    <div key={card.id} className="sd-public-field">
-                      {card.icon}
-                      <div>
-                        <p className="sd-public-label">{card.title}</p>
-                        <p className="sd-public-value">{privatePreviewLabel(result)}</p>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </aside>
-        </div>
-
-        <div className="sd-actions">
-          <button type="button" className="sd-btn sd-btn-ghost" onClick={onCancel}>Cancel</button>
-          <div className="sd-actions-right">
-            <button
-              type="button"
-              className="sd-btn sd-btn-primary"
-              disabled={creating || selectedFields.length === 0}
-              onClick={onCreate}
-            >
-              <Link2 className="h-4 w-4" />
-              {creating ? "Creating…" : "Create Public Link"}
-            </button>
-          </div>
-        </div>
+        </details>}
       </div>
     </TooltipProvider>
   );

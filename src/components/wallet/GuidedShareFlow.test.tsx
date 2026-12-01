@@ -1,8 +1,19 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { GuidedShareFlow, type GuidedShareCredential } from "./GuidedShareFlow";
 import type { EvidenceShareAvailability } from "@/lib/evidence-share-availability";
+import { verifyCredentialLedgerApi } from "@/services/api/ledger.api";
+import { getPublicEvidencePreviewApi } from "@/services/api/wallet.api";
+import { ApiUnavailableError } from "@/services/api/client";
+
+vi.mock("@/services/api/ledger.api", () => ({
+  verifyCredentialLedgerApi: vi.fn(() => new Promise(() => {})),
+}));
+vi.mock("@/services/api/wallet.api", () => ({
+  getPublicEvidencePreviewApi: vi.fn(async () => ({ competencyId: "typescript", included: ["github_evidence", "practical_task_result"] })),
+}));
 
 const fullAvailability: EvidenceShareAvailability = {
   practical_task_result: { present: true, privateAllowed: true, privateBlockedReason: null },
@@ -28,6 +39,7 @@ const credential: GuidedShareCredential = {
 };
 
 function renderFlow(overrides: Partial<Parameters<typeof GuidedShareFlow>[0]> = {}) {
+  const client = new QueryClient();
   const onShareAll = vi.fn<NonNullable<Parameters<typeof GuidedShareFlow>[0]["onShareAll"]>>(async () => undefined);
   const onCreatePublicLink = vi.fn(async () => ({
     shareUrl: "http://localhost:8080/credential/public-token",
@@ -37,7 +49,7 @@ function renderFlow(overrides: Partial<Parameters<typeof GuidedShareFlow>[0]> = 
   }));
   const onEmailPublicLink = vi.fn(async () => undefined);
   const wrap = (props: Partial<Parameters<typeof GuidedShareFlow>[0]>) => (
-    <MemoryRouter>
+    <QueryClientProvider client={client}><MemoryRouter>
       <GuidedShareFlow
         credentials={[credential]}
         learnerName="eesha"
@@ -47,7 +59,7 @@ function renderFlow(overrides: Partial<Parameters<typeof GuidedShareFlow>[0]> = 
         onEmailPublicLink={onEmailPublicLink}
         {...props}
       />
-    </MemoryRouter>
+    </MemoryRouter></QueryClientProvider>
   );
   const { rerender } = render(wrap(overrides));
   return { onShareAll, onCreatePublicLink, onEmailPublicLink, update: (next: typeof overrides) => rerender(wrap(next)) };
@@ -149,19 +161,37 @@ describe("wallet share flow", () => {
   });
 
   it("opens Create Public Link disclosure before success screen", async () => {
-    const { onCreatePublicLink, onShareAll, onEmailPublicLink } = renderFlow();
+    vi.mocked(verifyCredentialLedgerApi).mockResolvedValueOnce({
+      credentialId: "database-record-id",
+      status: "verified",
+      hash: null,
+      anchorTxId: null,
+      anchoredAt: null,
+      verifiedAt: "2026-11-24T12:00:00Z",
+      checks: { document: "matches", signature: "valid", holder: "valid", evidence: "matches",
+        issuer: "valid", anchor: "matches", revocation: "active", zkp: "unavailable" },
+    });
+    const { onCreatePublicLink, onShareAll, onEmailPublicLink } = renderFlow({
+      credentials: [{ ...credential, competencyId: "typescript" }],
+    });
     fireEvent.click(screen.getByRole("button", { name: "Create Public Page" }));
     fireEvent.click(screen.getByRole("button", { name: /TypeScript/ }));
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByRole("heading", { name: "Verified Competency Credential" })).toBeTruthy();
+    expect(screen.getByText("Anchored on-chain")).toBeTruthy();
+    fireEvent.click(screen.getByText("Sharing settings", { selector: "summary" }));
     expect(screen.getByRole("heading", { name: "Choose What to Share" })).toBeTruthy();
     expect(screen.queryByText("Show result privately")).toBeNull();
-    const github = within(screen.getByRole("radiogroup", { name: "GitHub Activity" }));
-    fireEvent.click(github.getByRole("radio", { name: "Share details" }));
-    fireEvent.click(github.getByRole("radio", { name: "Don't share" }));
-    expect(screen.getByRole("heading", { name: "Preview – Public Link" })).toBeTruthy();
+    expect(screen.queryByRole("checkbox", { name: /for Peer Review/ })).toBeNull();
+    expect(screen.getAllByText(/requires a new credential version/)).toHaveLength(2);
+    const github = await screen.findByRole("checkbox", { name: /for GitHub Activity/ });
+    expect(github).not.toBeChecked();
+    fireEvent.click(github);
+    expect(screen.getByText("Included")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Public credential preview" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Create Public Link$/ }));
     expect(onCreatePublicLink).toHaveBeenCalledWith(expect.objectContaining({
-      evidenceModes: expect.objectContaining({ github_evidence: "omit" }),
+      publicEvidence: ["github_evidence"],
     }));
     expect(onShareAll).not.toHaveBeenCalled();
     expect(await screen.findByRole("heading", { name: "Public Verification Link Created" })).toBeTruthy();
@@ -173,5 +203,32 @@ describe("wallet share flow", () => {
       token: "public-token",
       recipientEmail: "recruiter@example.com",
     });
+  });
+
+  it("recovers from a failed preview in place and selects the competency returned by the API", async () => {
+    vi.mocked(getPublicEvidencePreviewApi).mockRejectedValueOnce(new ApiUnavailableError("Route unavailable", 404));
+    const { onCreatePublicLink } = renderFlow();
+    fireEvent.click(screen.getByRole("button", { name: "Create Public Page" }));
+    fireEvent.click(screen.getByRole("button", { name: /TypeScript/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByRole("button", { name: "Retry evidence check" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Create Public Link" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Retry evidence check" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: /for Practical Assessment/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Create Public Link" }));
+    expect(onCreatePublicLink).toHaveBeenCalledWith(expect.objectContaining({
+      credentialId: "cred-1", competencyId: "typescript", publicEvidence: ["practical_task_result"],
+    }));
+    expect(await screen.findByRole("heading", { name: "Public Verification Link Created" })).toBeVisible();
+  });
+
+  it("automatically retries a temporary issued-evidence failure", async () => {
+    vi.mocked(getPublicEvidencePreviewApi).mockRejectedValueOnce(new ApiUnavailableError("Service unavailable", 503));
+    renderFlow();
+    fireEvent.click(screen.getByRole("button", { name: "Create Public Page" }));
+    fireEvent.click(screen.getByRole("button", { name: /TypeScript/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByRole("checkbox", { name: /for GitHub Activity/ })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Retry evidence check" })).toBeNull();
   });
 });

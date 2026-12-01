@@ -1,4 +1,4 @@
-import { apiRequest, isApiEnabled, tryApiRequest } from "./client";
+import { apiRequest, ApiUnavailableError, isApiEnabled, tryApiRequest } from "./client";
 import { ZKP_UI_ENABLED } from "@/lib/zkp-ui";
 import type { WalletCompetencyRecordView } from "@/lib/db/wallet-competency-records";
 import type {
@@ -107,16 +107,36 @@ export type ShareEvidenceModes = {
   peer_reviews: EvidenceShareMode;
 };
 
+export type PublicEvidenceCategory = keyof ShareEvidenceModes;
+
+export async function getPublicEvidencePreviewApi(credentialId: string, competencyId?: string, signal?: AbortSignal) {
+  const path = competencyId ? `/wallet/competencies/${encodeURIComponent(competencyId)}/public-evidence` : "/wallet/public-evidence";
+  const result = await apiRequest<{ competencyId: string; included: PublicEvidenceCategory[] }>(
+    `${path}?credentialId=${encodeURIComponent(credentialId)}`, { signal },
+  );
+  if (typeof result?.competencyId !== "string" || !result.competencyId
+    || (competencyId && result.competencyId !== competencyId) || !Array.isArray(result.included)) {
+    throw new ApiUnavailableError("The API returned an invalid issued-evidence response", 502);
+  }
+  return {
+    competencyId: result.competencyId,
+    included: result.included.filter((category) =>
+      ["github_evidence", "lms_evidence", "practical_task_result", "peer_reviews"].includes(category)),
+  };
+}
+
 export async function shareWalletCompetencyApi(input: {
   competencyId: string;
   selectionMode: WalletShareSelectionMode;
   selectedFields: WalletShareFieldId[];
   evidenceModes?: ShareEvidenceModes;
+  publicEvidence?: PublicEvidenceCategory[];
   shareScope?: "all" | "selected" | "issued";
   expiresInDays?: number;
   recipientUserId?: string;
   shareAudience?: "all-recruiters";
   consentToAllRecruiters?: boolean;
+  consentToRecruiterEvidenceDetails?: boolean;
   competencyVersionIds?: string[];
   credentialId?: string;
 }): Promise<ShareWalletCompetencyResult> {
@@ -127,6 +147,7 @@ export async function shareWalletCompetencyApi(input: {
       body: JSON.stringify({
         selectionMode: input.selectionMode,
         selectedFields: input.selectedFields,
+        publicEvidence: input.publicEvidence,
         evidenceModes: input.evidenceModes && !ZKP_UI_ENABLED
           ? Object.fromEntries(Object.entries(input.evidenceModes).map(([field, mode]) => [field, mode === "private" ? "omit" : mode]))
           : input.evidenceModes,
@@ -135,6 +156,7 @@ export async function shareWalletCompetencyApi(input: {
         recipientUserId: input.recipientUserId,
         shareAudience: input.shareAudience,
         consentToAllRecruiters: input.consentToAllRecruiters,
+        consentToRecruiterEvidenceDetails: input.consentToRecruiterEvidenceDetails,
         competencyVersionIds: input.competencyVersionIds,
         credentialId: input.credentialId,
       }),

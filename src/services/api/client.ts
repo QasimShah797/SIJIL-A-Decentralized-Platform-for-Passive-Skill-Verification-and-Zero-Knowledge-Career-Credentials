@@ -4,7 +4,7 @@
  */
 import { supabase } from "@/integrations/supabase/client";
 
-const BASE_URL = import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, "") ?? "";
+const BASE_URL = import.meta.env.VITE_API_BASE_URL?.trim().replace(/\/$/, "") || (import.meta.env.DEV ? "/api" : "");
 
 export function isApiEnabled(): boolean {
   return Boolean(BASE_URL);

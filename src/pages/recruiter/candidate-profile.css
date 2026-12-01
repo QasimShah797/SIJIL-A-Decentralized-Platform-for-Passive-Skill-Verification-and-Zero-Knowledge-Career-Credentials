@@ -184,3 +184,46 @@
 .candidate-task-stats dt { font-size: .75rem; }
 .candidate-task-stats dd { font-size: 1.3rem; font-weight: 750; line-height: 1.25; }
 .candidate-task-stats .candidate-stat-withheld { font-size: .82rem; font-weight: 600; }
+
+.candidate-shared-details { display: grid; gap: .65rem; padding: 0 .75rem .75rem; }
+.candidate-grade-course {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: .5rem; margin: 0 0 .35rem; padding: .55rem .8rem; border-radius: .65rem;
+  background: #e6effd; color: #14264a; font-weight: 700;
+}
+.candidate-grade-course > span, .candidate-detail-inline { display: inline-flex; align-items: center; gap: .5rem; }
+.candidate-grade-course svg, .candidate-detail-inline svg { flex-shrink: 0; color: hsl(var(--sijil-blue)); }
+.candidate-grade-course small { padding: .15rem .55rem; border-radius: 999px; background: #f2f7ff; }
+.candidate-evidence .candidate-grade-table { margin: 0; border: 1px solid #dce7f8; border-radius: .65rem; }
+.candidate-grade-table table { min-width: 36rem; }
+.candidate-grade-table th { white-space: nowrap; background: #e3ebfa; }
+.candidate-grade-table .candidate-shared-feedback { min-width: 12rem; overflow-wrap: anywhere; white-space: pre-wrap; }
+.candidate-graded-badge, .candidate-review-badge {
+  display: inline-block; width: fit-content; border-radius: 999px; padding: .15rem .55rem;
+  background: #d4f7e5; color: #125c40; font-weight: 650; white-space: nowrap;
+}
+.candidate-review-badge { background: #edf3ff; color: #284676; }
+.candidate-peer-detail {
+  padding: .65rem; border: 1px solid #d8e4f7; border-radius: .75rem;
+  background: #fff; box-shadow: 0 2px 6px #162e5610; font-size: .8rem; color: #172950;
+}
+.candidate-peer-header {
+  display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: .75rem; padding: .1rem .55rem;
+}
+.candidate-peer-identity, .candidate-peer-rating, .candidate-peer-rating > span { display: flex; align-items: center; gap: .3rem; }
+.candidate-peer-identity { gap: .6rem; overflow-wrap: anywhere; }
+.candidate-peer-identity > span {
+  display: grid; place-items: center; flex: none; width: 2.35rem; height: 2.35rem;
+  border-radius: 50%; background: #849cbd; color: #fff; font-weight: 700;
+}
+.candidate-peer-identity strong { color: #102041; }
+.candidate-peer-context { padding-inline: .75rem; border-inline-start: 1px solid #dbe5f6; overflow-wrap: anywhere; }
+.candidate-peer-feedback {
+  margin-top: .65rem; padding: .55rem .7rem; border-radius: .55rem; background: #edf3fe;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+@media (max-width: 560px) {
+  .candidate-peer-header { justify-content: flex-start; }
+  .candidate-peer-context { flex-basis: 100%; }
+}

@@ -19,6 +19,7 @@ import { redactExactValues, recruiterShareExactPreferences } from "../utils/exac
 import { DEFAULT_DISCLOSURE_PREFERENCES } from "./disclosure-preferences.service";
 import { buildAttemptHistoryItem, buildDisclosedPayload, fetchWalletGithubRepositories } from "./wallet.service";
 import { AppError } from "../utils/AppError";
+import { buildRecruiterEvidenceDetails, recruiterEvidenceForPresentation } from "./recruiter-evidence-details";
 
 function emptyPackage(): WalletCompetencyRecordView["evidencePackage"] {
   return {
@@ -113,6 +114,61 @@ describe("resolveShareFieldsForModes", () => {
 });
 
 describe("evidence share availability", () => {
+  it("snapshots only released grades and completed contextual reviews with separate feedback consent", () => {
+    const pkg = emptyPackage();
+    const gradedAt = "2026-11-20T12:00:00Z";
+    const assignment = {
+      moodle_assignment_id: 1, moodle_course_id: 3, name: "Assignment fixture",
+      submission_status: "Graded", grade: 0, grade_max: 100, grade_released: true,
+      graded_at: gradedAt, synced_at: gradedAt, feedback: "Feedback fixture",
+    };
+    const imported = {
+      learner_user_id: "u1", skill_id: "c1", context_status: "Context Verified",
+      contributor_verification: "Contributor Verified", status: "completed", source: "GitHub",
+      imported: true, reviewer_name: "Fixture reviewer", project_name: "Fixture project",
+      reviewed_at: gradedAt, comment: "Contact fixture@example.test or /review/request/test-invitation-token", rating: 5,
+      recommendation: "Support",
+    };
+    const record = recordFor("Java", {
+      lms: {
+        ...pkg.lms,
+        courses: [{ moodle_course_id: 3, fullname: "Course fixture" }],
+        assignments: [assignment, { ...assignment, moodle_assignment_id: 2, grade_released: false }, {
+          ...assignment, moodle_assignment_id: 3, submission_status: "Pending",
+        }],
+        grades: [
+          { moodle_course_id: 3, item_type: "quiz", item_name: "Quiz fixture", grade: 5, grade_max: 10,
+            raw: { itemtype: "mod", itemmodule: "quiz", gradedategraded: 1795176000 } },
+          { moodle_course_id: 3, item_type: "quiz", item_name: "Hidden quiz", grade: 5, grade_max: 10,
+            raw: { itemtype: "mod", itemmodule: "quiz", gradehidden: true, gradedategraded: 1795176000 } },
+        ],
+      },
+      teacherFeedback: [{
+        moodle_assignment_id: 1, grader_id: 7, feedback_source: "mod_assign_get_grades",
+        reviewed_at: gradedAt, feedback_text: "Feedback fixture",
+      }],
+      peerReviews: [imported, { ...imported, status: "pending" }, { ...imported, learner_user_id: "other" }],
+    });
+    const modes = sanitizeEvidenceModesForRecord({ lms_evidence: "details", peer_reviews: "details" }, record);
+    const details = buildRecruiterEvidenceDetails(record, modes, true);
+    assert.deepEqual(details.moodle?.map((row) => [row.activity, row.obtainedMarks, row.feedback]), [
+      ["Assignment fixture", 0, "Feedback fixture"], ["Quiz fixture", 5, undefined],
+    ]);
+    assert.equal(details.reviews?.length, 2);
+    assert.equal(details.reviews?.[0]?.source, "Moodle Teacher");
+    assert.equal(details.reviews?.[1]?.rating, null);
+    assert.equal(details.reviews?.[1]?.recommendation, "");
+    assert.doesNotMatch(JSON.stringify(details), /fixture@example|test-invitation-token|grader_id/);
+    const payload = { recruiterEvidenceDetails: details, evidenceModes: modes };
+    assert.equal(recruiterEvidenceForPresentation(payload, "different-skill", ["lms_evidence"]), null);
+    assert.equal(recruiterEvidenceForPresentation(payload, "c1", ["lms_evidence"])?.moodle[0]?.feedback, undefined);
+    assert.deepEqual(recruiterEvidenceForPresentation(payload, "c1", ["lms_evidence"])?.reviews, []);
+    assert.equal(redactExactValues(payload, DEFAULT_DISCLOSURE_PREFERENCES, gradedAt).recruiterEvidenceDetails, undefined);
+    const gradesOnly = buildRecruiterEvidenceDetails(record, { ...modes, peer_reviews: "omit" }, false);
+    assert.equal(gradesOnly.reviews, undefined);
+    assert.equal(gradesOnly.moodle?.[0]?.feedback, undefined);
+  });
+
   it("allows sharing the count of linked Moodle feedback without exposing its text", () => {
     const record = recordFor("Java", { teacherFeedback: [{ id: "feedback-1", feedback_text: "Private feedback" }] });
     const availability = assessEvidenceShareAvailability(record).peer_reviews;

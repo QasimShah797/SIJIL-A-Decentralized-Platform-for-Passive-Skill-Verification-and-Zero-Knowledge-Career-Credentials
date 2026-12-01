@@ -61,7 +61,7 @@ export interface CreateReviewRequestInput {
 }
 
 export interface SubmitContextReviewInput {
-  rating: number;
+  rating?: number;
   feedback: string;
   recommendation?: ContextRecommendation;
   reviewerEmail?: string;

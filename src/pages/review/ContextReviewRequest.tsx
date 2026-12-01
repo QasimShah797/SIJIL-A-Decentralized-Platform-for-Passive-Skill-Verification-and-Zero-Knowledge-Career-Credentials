@@ -90,7 +90,7 @@ export default function ContextReviewRequest() {
   const [enteredEmail, setEnteredEmail] = useState("");
   const [enteredGithub, setEnteredGithub] = useState("");
   const [identityVerified, setIdentityVerified] = useState(false);
-  const [rating, setRating] = useState(4);
+  const [rating, setRating] = useState<number | undefined>();
   const [feedback, setFeedback] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
@@ -272,11 +272,12 @@ export default function ContextReviewRequest() {
             <div className="grid sm:grid-cols-2 gap-3">
               <div>
                 <Label className="text-sm font-medium">Rating (1–5)</Label>
-                <Select value={String(rating)} onValueChange={(v) => setRating(Number(v))}>
+                <Select value={rating ? String(rating) : "none"} onValueChange={(v) => setRating(v === "none" ? undefined : Number(v))}>
                   <SelectTrigger className="mt-1.5 h-11">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
+                    <SelectItem value="none">No rating</SelectItem>
                     {[1, 2, 3, 4, 5].map((n) => (
                       <SelectItem key={n} value={String(n)} className="py-2.5 text-sm">
                         <span className="font-medium">{n} ★</span>
@@ -285,7 +286,7 @@ export default function ContextReviewRequest() {
                     ))}
                   </SelectContent>
                 </Select>
-                <p className="mt-2 text-sm font-medium text-foreground">{RATING_LABELS[rating]}</p>
+                <p className="mt-2 text-sm font-medium text-foreground">{rating ? RATING_LABELS[rating] : null}</p>
               </div>
             </div>
             <div>

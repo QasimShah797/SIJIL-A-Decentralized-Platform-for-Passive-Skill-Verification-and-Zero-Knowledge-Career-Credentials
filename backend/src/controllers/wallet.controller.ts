@@ -18,6 +18,8 @@ import {
   walletExportAvailability,
 } from "../services/wallet-pass.service";
 import { AppError } from "../utils/AppError";
+import { loadCredentialByIdOrUri } from "../services/credential-verify.service";
+import { loadSignedEvidenceCategories, resolveCredentialCompetency } from "../services/public-evidence.service";
 import { disclosurePreferencesStore } from "../services/disclosure-preferences.service";
 import { disclosurePreferencesPatchSchema } from "../validators/disclosure-preferences.validator";
 
@@ -41,6 +43,18 @@ export async function getWalletCompetency(req: Request, res: Response): Promise<
     walletService.getCompetency(req.user!.id, competencyId),
   );
   return sendSuccess(res, detail);
+}
+
+export async function getPublicEvidencePreview(req: Request, res: Response): Promise<Response> {
+  const requestedId = req.params.competencyId === undefined ? undefined : competencyIdParamSchema.parse(req.params).competencyId;
+  const credentialId = typeof req.query.credentialId === "string" ? req.query.credentialId : "";
+  if (!credentialId || credentialId.length > 512) throw new AppError("Select an issued credential", 400);
+  const userId = req.user!.id;
+  const credential = await loadCredentialByIdOrUri(credentialId);
+  if (!credential) throw new AppError("Credential not found", 404);
+  const competencyId = await resolveCredentialCompetency(credential, userId, requestedId);
+  res.setHeader("Cache-Control", "no-store");
+  return sendSuccess(res, { competencyId, included: await loadSignedEvidenceCategories(credential, competencyId) });
 }
 
 export async function syncWalletCompetency(req: Request, res: Response): Promise<Response> {
@@ -90,6 +104,7 @@ export async function emailPublicShare(req: Request, res: Response): Promise<Res
 export async function getPublicPresentation(req: Request, res: Response): Promise<Response> {
   const { token } = presentationTokenParamSchema.parse(req.params);
   const presentation = await walletService.getPublicPresentation(token);
+  res.setHeader("Cache-Control", "no-store");
   return sendSuccess(res, presentation);
 }
 
@@ -97,6 +112,7 @@ export async function verifyPublicPresentation(req: Request, res: Response): Pro
   const { token } = presentationTokenParamSchema.parse(req.params);
   const input = verifyPresentationSchema.parse(req.body ?? {});
   const result = await walletService.verifyPublicPresentation(token, input.disclosedPayload);
+  res.setHeader("Cache-Control", "no-store");
   return sendSuccess(res, result);
 }
 
@@ -107,6 +123,7 @@ function resolvePublic<T>(req: Request, fn: () => Promise<T>): Promise<T> {
 export async function getPublicCredential(req: Request, res: Response): Promise<Response> {
   const { token } = presentationTokenParamSchema.parse(req.params);
   const result = await resolvePublic(req, () => walletService.getPublicCredential(token));
+  res.setHeader("Cache-Control", "no-store");
   return sendSuccess(res, result);
 }
 
@@ -117,13 +134,14 @@ export async function getPublicResumePhoto(req: Request, res: Response): Promise
     throw new AppError("Profile photo is not available for this share", 404);
   }
   res.setHeader("Content-Type", photo.contentType);
-  res.setHeader("Cache-Control", "public, max-age=300");
+  res.setHeader("Cache-Control", "no-store");
   res.send(Buffer.from(photo.bytes));
 }
 
 export async function getPublicCompetency(req: Request, res: Response): Promise<Response> {
   const { token, competencyId } = publicCompetencyParamSchema.parse(req.params);
   const result = await resolvePublic(req, () => walletService.getPublicCompetency(token, competencyId));
+  res.setHeader("Cache-Control", "no-store");
   return sendSuccess(res, result);
 }
 

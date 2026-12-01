@@ -196,11 +196,13 @@ export interface ShareWalletCompetencyInput {
   selectionMode: WalletShareSelectionMode;
   selectedFields: WalletShareFieldId[];
   evidenceModes?: ShareEvidenceModes;
+  publicEvidence?: string[];
   shareScope?: WalletShareScope;
   expiresInDays?: number;
   recipientUserId?: string;
   shareAudience?: "all-recruiters";
   consentToAllRecruiters?: boolean;
+  consentToRecruiterEvidenceDetails?: boolean;
   competencyVersionIds?: string[];
   credentialId?: string;
 }

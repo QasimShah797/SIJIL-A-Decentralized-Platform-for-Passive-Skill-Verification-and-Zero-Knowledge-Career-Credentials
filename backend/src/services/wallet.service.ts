@@ -47,10 +47,10 @@ import type {
 import {
   atsResumeToPlainText,
   buildAtsResume,
-  buildEvidenceLedger,
   competencyFromSharePayload,
 } from "../utils/public-credential-map";
 import { enforcePrivateGithubDisclosure, redactExactValues, recruiterShareExactPreferences } from "../utils/exact-value-redaction";
+import { loadRecruiterEvidenceDetails } from "./recruiter-evidence-details";
 import { isMissingColumnError } from "../utils/supabase-errors";
 import { githubSyncService } from "./github-sync.service";
 import { disclosurePreferencesStore } from "./disclosure-preferences.service";
@@ -79,6 +79,7 @@ import {
 } from "./sd-claim-disclosure";
 import { evaluateCredentialVerification } from "./credential-verify";
 import { verifyCredentialHash } from "./signing.service";
+import { loadSignedEvidenceCategories, publicCredentialFields, publicEvidenceCategories, resolveCredentialCompetency } from "./public-evidence.service";
 import { getEvaluateLedgerService } from "./ledger.factory";
 import {
   findCredentialForLearnerCompetency,
@@ -1532,8 +1533,10 @@ async function withLedgerRevocation(
   row: PresentationRow,
   verification: PublicPresentationVerification,
 ): Promise<PublicPresentationVerification> {
-  if (verification.revoked) return verification;
-  if (await isIssuedCredentialRevoked(row.learner_id, row.competency_id)) {
+  if (verification.revoked || verification.expired) return verification;
+  const credentialRef = asText(row.disclosed_payload.publicCredentialRef);
+  const selected = credentialRef ? await loadCredentialByIdOrUri(credentialRef) : null;
+  if (credentialRef ? !!selected?.revoked_at : await isIssuedCredentialRevoked(row.learner_id, row.competency_id)) {
     return { ...verification, revoked: true, result: "Revoked" };
   }
   return verification;
@@ -1543,6 +1546,7 @@ async function ledgerSnapshotForCompetency(learnerId: string, competencyId: stri
   ledgerStatus: string;
   ledgerDetail: string | null;
   ledger: PublicCredentialLedger | null;
+  signatureStatus?: string;
 }> {
   const cred = await findCredentialForLearnerCompetency(learnerId, competencyId);
   if (!cred) {
@@ -1552,6 +1556,7 @@ async function ledgerSnapshotForCompetency(learnerId: string, competencyId: stri
   return {
     ledgerStatus: result.status,
     ledgerDetail: result.detail ?? null,
+    signatureStatus: result.checks.signature,
     ledger: {
       credentialId: result.credentialId,
       hash: result.hash,
@@ -1566,8 +1571,15 @@ async function ledgerSnapshotForPresentation(row: PresentationRow): Promise<{
   ledgerStatus: string;
   ledgerDetail: string | null;
   ledger: PublicCredentialLedger | null;
+  signatureStatus?: string;
 }> {
-  return ledgerSnapshotForCompetency(row.learner_id, row.competency_id);
+  const credentialRef = asText(row.disclosed_payload.publicCredentialRef);
+  if (!credentialRef) return ledgerSnapshotForCompetency(row.learner_id, row.competency_id);
+  const result = await verifyPublicCredential(credentialRef);
+  return { ledgerStatus: result.status, ledgerDetail: result.detail ?? null, signatureStatus: result.checks.signature, ledger: {
+    credentialId: result.credentialId, hash: result.hash, anchorTxId: result.anchorTxId,
+    anchoredAt: result.anchoredAt, verifiedAt: result.verifiedAt,
+  } };
 }
 
 async function issuedCompetencyIds(
@@ -1798,6 +1810,7 @@ export class WalletService {
     competencyId: string,
     input: ShareWalletCompetencyInput,
   ): Promise<ShareWalletCompetencyResult> {
+    const publicLink = !input.shareAudience && !input.recipientUserId;
     const useSelectedRecruiterDetails = input.shareAudience === "all-recruiters"
       && input.consentToAllRecruiters === true && !input.selectedFields.includes("complete_evidence_package");
     const exact = !useSelectedRecruiterDetails && (input.shareAudience === "all-recruiters" || input.recipientUserId)
@@ -1810,10 +1823,11 @@ export class WalletService {
       ? await loadCredentialByIdOrUri(input.credentialId)
       : await findCredentialForLearnerCompetency(userId, competencyId);
     if (input.credentialId && (
-      !issuedCred || issuedCred.user_id !== userId || issuedCred.skill_name !== record.competencyName
+      !issuedCred || issuedCred.user_id !== userId || (!publicLink && issuedCred.skill_name !== record.competencyName)
     )) {
       throw new AppError("Credential does not belong to this wallet competency", 404);
     }
+    if (publicLink && issuedCred) await resolveCredentialCompetency(issuedCred, userId, competencyId);
     if (issuedCred?.revoked_at) {
       throw new AppError("Cannot create a presentation for a revoked credential", 409);
     }
@@ -1829,8 +1843,8 @@ export class WalletService {
       throw new AppError("Selected competency has no issued credential", 409);
     }
     // Reject unlinked evidence share attempts; then sanitize (force omit / disable private).
-    assertEvidenceModesAllowed(input.evidenceModes, record);
-    const evidenceModes: EvidenceModes = sanitizeEvidenceModesForRecord(
+    if (!publicLink) assertEvidenceModesAllowed(input.evidenceModes, record);
+    const evidenceModes: EvidenceModes = publicLink ? DEFAULT_EVIDENCE_MODES : sanitizeEvidenceModesForRecord(
       input.evidenceModes ?? DEFAULT_EVIDENCE_MODES,
       record,
     );
@@ -1838,7 +1852,9 @@ export class WalletService {
     // evidenceModes (radios) and left selectedFields as identity/timestamps.
     // Private/omit never put exact evidence into the frozen payload.
     const fieldsForPayload = resolveShareFieldsForModes(
-      input.selectedFields,
+      publicLink ? input.selectedFields.filter((field) => [
+        "competency_name", "learner_name", "timestamps", "verification_status", "credential_metadata",
+      ].includes(field)) : input.selectedFields,
       evidenceModes,
     ) as WalletShareFieldId[];
     if (useSelectedRecruiterDetails && evidenceModes.github_evidence === "details") {
@@ -1846,17 +1862,23 @@ export class WalletService {
     }
     let disclosedPayload = buildDisclosedPayload(
       record,
-      fieldsForPayload,
+      publicLink ? fieldsForPayload.filter((field) => field !== "credential_metadata") : fieldsForPayload,
       learnerContext,
-      recordsForShareScope(shareScope, record, records, issuedIds),
-      input.shareAudience === "all-recruiters" ? issuedCred?.valid_from ?? null : undefined,
+      publicLink ? [] : recordsForShareScope(shareScope, record, records, issuedIds),
+      publicLink || input.shareAudience === "all-recruiters" ? issuedCred?.valid_from ?? null : undefined,
       useSelectedRecruiterDetails ? recruiterShareExactPreferences({ evidenceModes }) : exact,
     );
     if (useSelectedRecruiterDetails) disclosedPayload.recruiterEvidenceConsent = "selected-details-v1";
+    if (useSelectedRecruiterDetails && input.consentToRecruiterEvidenceDetails === true
+      && (evidenceModes.lms_evidence === "details" || evidenceModes.peer_reviews === "details")) {
+      disclosedPayload.recruiterEvidenceDetails = await loadRecruiterEvidenceDetails(
+        db(), record, evidenceModes, fieldsForPayload.includes("competency_name"),
+      );
+    }
     disclosedPayload.shareScope = shareScope;
     disclosedPayload.evidenceModes = evidenceModes;
     disclosedPayload.anchorStatus = "Not anchored";
-    if (input.competencyVersionIds && input.competencyVersionIds.length > 0) {
+    if (!publicLink && input.competencyVersionIds && input.competencyVersionIds.length > 0) {
       const { listLearnerVersions } = await import("./competency-version.store");
       const owned = await listLearnerVersions(userId);
       const allowed = input.competencyVersionIds.filter((id) => owned.some((row) =>
@@ -1868,7 +1890,24 @@ export class WalletService {
       }
       disclosedPayload.competencyVersionIds = allowed;
     }
-    await annotatePayloadSkillTrust(userId, disclosedPayload, { competencyId, credential: issuedCred });
+    if (!publicLink) await annotatePayloadSkillTrust(userId, disclosedPayload, { competencyId, credential: issuedCred });
+    if (publicLink && !issuedCred && input.publicEvidence?.length) {
+      throw new AppError("Select an issued credential to disclose evidence", 409);
+    }
+    if (publicLink && issuedCred) {
+      const requested = publicEvidenceCategories(input.publicEvidence);
+      const signed = requested.length ? await loadSignedEvidenceCategories(issuedCred, competencyId) : [];
+      if (requested.some((category) => !signed.includes(category))) {
+        throw new AppError("Only evidence in the issued credential can be displayed on a public link", 409);
+      }
+      disclosedPayload.publicCredential = {
+        issuer: issuedCred.issuer_name,
+        issuedAt: issuedCred.valid_from,
+        credentialId: issuedCred.credential_uri,
+        evidence: requested,
+      };
+      disclosedPayload.publicCredentialRef = issuedCred.id;
+    }
 
     const zkpAttachment = await buildShareZkpAttachment({
       userId,
@@ -2284,7 +2323,7 @@ export class WalletService {
   }
 
   async getPublicPresentation(token: string): Promise<PublicPresentationView> {
-    const row = await loadPresentationByToken(token);
+    const row = await loadPublicShare(token);
     const verification = await withLedgerRevocation(row, buildVerificationResult({
       row,
       disclosedPayload: row.disclosed_payload,
@@ -2295,15 +2334,15 @@ export class WalletService {
     });
     const disclosedPayload = payloadVisibleToRecipient(
       access,
-      access === "active"
-        ? await recruiterPayload(row, row.created_at)
+      access === "active" && verification.result === "Valid Proof"
+        ? publicCredentialFields(row.disclosed_payload, row.selected_fields, row.competency_id)
         : {},
     );
 
     return {
       id: row.id,
-      competencyId: row.competency_id,
-      selectedFields: row.selected_fields,
+      competencyId: access === "active" ? row.competency_id : "",
+      selectedFields: access === "active" ? row.selected_fields : [],
       selectionMode: (row.selection_mode || "custom") as PublicPresentationView["selectionMode"],
       disclosedPayload,
       proofType: row.proof_type || "SignedSelectiveDisclosure",
@@ -2338,7 +2377,7 @@ export class WalletService {
 
   async resolveShareForZkp(token: string): Promise<{ learnerId: string; competencyId: string }> {
     const row = await loadPresentationByToken(token);
-    if (!isShareActive(row)) {
+    if (!isShareActive(row) || row.disclosed_payload.publicCredentialRef) {
       throw new AppError("Not authorized to verify this credential", 403);
     }
     return { learnerId: row.learner_id, competencyId: row.competency_id };
@@ -2348,8 +2387,8 @@ export class WalletService {
     token: string,
     disclosedPayload?: Record<string, unknown>,
   ): Promise<PublicPresentationView> {
-    const row = await loadPresentationByToken(token);
-    const redacted = await recruiterPayload(row, row.created_at);
+    const row = await loadPublicShare(token);
+    const redacted = publicCredentialFields(row.disclosed_payload, row.selected_fields, row.competency_id);
     // A recruiter echoing back the redacted view is checked against the signed original.
     const checked = !disclosedPayload || withoutDisclosureMeta(disclosedPayload) === withoutDisclosureMeta(redacted)
       ? row.disclosed_payload
@@ -2365,12 +2404,10 @@ export class WalletService {
 
     return {
       id: row.id,
-      competencyId: row.competency_id,
-      selectedFields: row.selected_fields,
+      competencyId: access === "active" ? row.competency_id : "",
+      selectedFields: access === "active" ? row.selected_fields : [],
       selectionMode: (row.selection_mode || "custom") as PublicPresentationView["selectionMode"],
-      disclosedPayload: payloadVisibleToRecipient(access, access === "active"
-        ? verification.result === "Valid Proof" ? redacted : withoutPrivateResults(redacted)
-        : {}),
+      disclosedPayload: payloadVisibleToRecipient(access, verification.result === "Valid Proof" ? redacted : {}),
       proofType: row.proof_type || "SignedSelectiveDisclosure",
       verificationMethod: row.verification_method,
       createdAt: row.created_at,
@@ -2383,96 +2420,30 @@ export class WalletService {
   }
 
   async getPublicCredential(token: string): Promise<PublicCredentialResponse> {
-    const row = await loadPresentationByToken(token);
+    const row = await loadPublicShare(token);
     return await this.toPublicCredential(token, row);
   }
 
   async getPublicResumePhoto(token: string): Promise<{ bytes: Uint8Array; contentType: string } | null> {
-    const row = await loadPresentationByToken(token);
-    if (row.revoked_at || (row.expires_at && new Date(row.expires_at).getTime() < Date.now())) {
-      return null;
-    }
-    if (learnerPhotoHidden(row.disclosed_payload)) return null;
-    const storedUrl = asNullableText(
-      (row.disclosed_payload.learner && typeof row.disclosed_payload.learner === "object"
-        ? (row.disclosed_payload.learner as Record<string, unknown>).photoUrl
-        : null),
-    );
-    return downloadLearnerPhotoBytes(row.learner_id, storedUrl);
+    const row = await loadPublicShare(token);
+    if (row.disclosed_payload.publicCredentialRef || !isShareActive(row) || !row.selected_fields.includes("learner_photo")) return null;
+    const verification = await withLedgerRevocation(row, buildVerificationResult({ row, disclosedPayload: row.disclosed_payload }));
+    if (verification.result !== "Valid Proof" || learnerPhotoHidden(row.disclosed_payload)) return null;
+    const learner = asRecord(row.disclosed_payload.learner);
+    return downloadLearnerPhotoBytes(row.learner_id, asNullableText(learner?.photoUrl));
   }
 
   async getPublicCompetency(token: string, competencyId: string): Promise<PublicCompetencyResponse> {
-    const row = await loadPresentationByToken(token);
-    const verification = await withLedgerRevocation(row, buildVerificationResult({
-      row,
-      disclosedPayload: row.disclosed_payload,
-    }));
-    const verifiedAt = new Date().toISOString();
-    const ledgerInfo = await ledgerSnapshotForCompetency(row.learner_id, competencyId);
-    const ledgerVerified =
-      ledgerInfo.ledgerStatus === "verified" &&
-      ledgerInfo.ledgerDetail !== "legacy_unverified_evidence";
-
-    if (verification.revoked) {
-      return {
-        status: "revoked",
-        verified: false,
-        verifiedAt,
-        competency: null,
-        ledger: null,
-        ledgerStatus: ledgerInfo.ledgerStatus,
-        ledgerDetail: ledgerInfo.ledgerDetail,
-      };
+    const row = await loadPublicShare(token);
+    const result = await this.toPublicCredential(token, row);
+    if (result.status !== "valid") {
+      return { status: result.status, verified: false, verifiedAt: result.verifiedAt, competency: null, ledger: null };
     }
-    if (verification.expired) {
-      return {
-        status: "expired",
-        verified: false,
-        verifiedAt,
-        competency: null,
-        ledger: null,
-        ledgerStatus: ledgerInfo.ledgerStatus,
-        ledgerDetail: ledgerInfo.ledgerDetail,
-      };
-    }
-    // Frozen share only — never re-hydrate live wallet evidence into a presentation.
-    const payload = await recruiterPayload(row, verifiedAt);
-    const competency = competencyFromSharePayload(
-      payload,
-      competencyId,
-      row.competency_id,
-    );
-    if (!competency) {
-      throw new AppError("This competency was not included in the share", 404);
-    }
-
-    const privateResults = competencyId === row.competency_id && Array.isArray(payload.privateResults)
-      ? ((payload as Record<string, unknown>).privateResults as Array<Record<string, unknown>>)
-        .filter((item) => item && typeof item === "object")
-        .map((item) => ({
-          claimType: asText(item.claimType),
-          status: asText(item.status),
-          label: asText(item.label),
-          detailHidden: asText(item.detailHidden),
-          policyId: asNullableText(item.policyId),
-          circuitId: asNullableText(item.circuitId),
-          verifiedBy: asNullableText(item.verifiedBy),
-          threshold: asNullableText(item.threshold),
-          proofType: asNullableText(item.proofType),
-        }))
-        .filter((item) => item.claimType && item.label)
-      : [];
-
-    return {
-      status: "valid",
-      verified: verification.result === "Valid Proof" && ledgerVerified,
-      verifiedAt,
-      competency,
-      ledger: buildEvidenceLedger(payload, competencyId, row.selected_fields),
-      ledgerStatus: ledgerInfo.ledgerStatus,
-      ledgerDetail: ledgerInfo.ledgerDetail,
-      privateResults,
-    };
+    if (competencyId !== row.competency_id) throw new AppError("This competency was not included in the share", 404);
+    const payload = result.webView?.disclosedPayload ?? {};
+    const competency = competencyFromSharePayload(payload, competencyId, row.competency_id);
+    return { status: "valid", verified: result.verified, verifiedAt: result.verifiedAt,
+      competency, ledger: [], ledgerStatus: result.ledgerStatus, ledgerDetail: result.ledgerDetail };
   }
 
   async getOwnerWalletResume(userId: string): Promise<{
@@ -2563,47 +2534,26 @@ export class WalletService {
     }));
     const verifiedAt = new Date().toISOString();
     const walletExport = walletExportAvailability();
+    const status = verification.revoked ? "revoked" : verification.expired ? "expired"
+      : verification.result !== "Valid Proof" ? "invalid" : "valid";
+    if (status !== "valid") {
+      return { status, verified: false, verifiedAt, competencyId: null, selectedFields: [],
+        selectionMode: row.selection_mode, resume: null, webView: null, walletExport: { apple: false, google: false } };
+    }
     const ledgerInfo = await ledgerSnapshotForPresentation(row);
-    const ledgerVerified =
-      ledgerInfo.ledgerStatus === "verified" &&
-      ledgerInfo.ledgerDetail !== "legacy_unverified_evidence";
-
-    if (verification.revoked) {
-      return {
-        status: "revoked",
-        verified: false,
-        verifiedAt,
-        competencyId: row.competency_id,
-        selectedFields: row.selected_fields,
-        selectionMode: row.selection_mode,
-        resume: null,
-        webView: null,
-        walletExport,
-        ledgerStatus: ledgerInfo.ledgerStatus,
-        ledgerDetail: ledgerInfo.ledgerDetail,
-        ledger: ledgerInfo.ledger,
-      };
+    if (ledgerInfo.ledgerStatus === "revoked" || (row.disclosed_payload.publicCredentialRef
+      && ["tampered", "not_found"].includes(ledgerInfo.ledgerStatus))) {
+      return { status: ledgerInfo.ledgerStatus === "revoked" ? "revoked" : "invalid",
+        verified: false, verifiedAt, competencyId: null, selectedFields: [],
+        selectionMode: row.selection_mode, resume: null, webView: null, walletExport: { apple: false, google: false } };
     }
-    if (verification.expired) {
-      return {
-        status: "expired",
-        verified: false,
-        verifiedAt,
-        competencyId: row.competency_id,
-        selectedFields: row.selected_fields,
-        selectionMode: row.selection_mode,
-        resume: null,
-        webView: null,
-        walletExport,
-        ledgerStatus: ledgerInfo.ledgerStatus,
-        ledgerDetail: ledgerInfo.ledgerDetail,
-        ledger: ledgerInfo.ledger,
-      };
-    }
+    const ledgerVerified = ledgerInfo.ledgerStatus === "verified"
+      && ledgerInfo.ledgerDetail !== "legacy_unverified_evidence";
 
     const resumeToken = token === "owner" ? row.id : token;
     // Frozen share only — never re-hydrate live wallet evidence into a presentation.
-    const payload = await recruiterPayload(row, verifiedAt);
+    const payload = token === "owner" ? await recruiterPayload(row, verifiedAt)
+      : publicCredentialFields(row.disclosed_payload, row.selected_fields, row.competency_id);
     const resume = buildAtsResume(payload, resumeToken, row.competency_id, row.selected_fields);
     if (resume) {
       if (learnerPhotoHidden(payload)) {
@@ -2623,7 +2573,10 @@ export class WalletService {
       selectionMode: row.selection_mode,
       resume,
       webView: {
-        disclosedPayload: payload,
+        disclosedPayload: token === "owner" ? payload : {
+          ...payload,
+          issuerSignatureStatus: ledgerInfo.signatureStatus ?? "unknown",
+        },
         proofType: row.proof_type || "SignedSelectiveDisclosure",
         verificationMethod: row.verification_method,
         createdAt: row.created_at,
@@ -2633,9 +2586,17 @@ export class WalletService {
       walletExport,
       ledgerStatus: ledgerInfo.ledgerStatus,
       ledgerDetail: ledgerInfo.ledgerDetail,
-      ledger: ledgerInfo.ledger,
+      ledger: token === "owner" ? ledgerInfo.ledger : null,
     };
   }
+}
+
+async function loadPublicShare(token: string): Promise<PresentationRow> {
+  const row = await loadPresentationByToken(token);
+  if (directRecipientId(row.disclosed_payload) || isAllRecruiterShare(row.disclosed_payload)) {
+    throw new AppError("Presentation not found", 404);
+  }
+  return row;
 }
 
 async function recruiterPayload(
@@ -2645,11 +2606,6 @@ async function recruiterPayload(
   const prefs = await disclosurePreferencesStore().get(row.learner_id);
   const payload = await verifySharedPrivateResults(row, { bearerLink: true });
   return redactExactValues(payload, prefs, asOf, { omitRecruiterMetrics: true });
-}
-
-function withoutPrivateResults(payload: Record<string, unknown>): Record<string, unknown> {
-  const { privateResults: _results, ...rest } = payload;
-  return rest;
 }
 
 function withoutDisclosureMeta(payload: Record<string, unknown>): string {

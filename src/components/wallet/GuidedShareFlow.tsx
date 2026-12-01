@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { ApiUnavailableError } from "@/services/api/client";
 import { Link } from "react-router-dom";
 import {
   ArrowLeft,
@@ -19,14 +21,15 @@ import {
   Wallet,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { getPublicEvidencePreviewApi, type PublicEvidenceCategory } from "@/services/api/wallet.api";
 import { SHARE_EXPIRY_DAYS } from "@/lib/sharing/guide";
+import { verifyCredentialLedgerApi, type LedgerVerifyResult } from "@/services/api/ledger.api";
 import {
   defaultEvidenceModesForAvailability,
   OMIT_EVIDENCE_MODES,
   type EvidenceShareAvailability,
 } from "@/lib/evidence-share-availability";
 import {
-  DEFAULT_EVIDENCE_MODES,
   DEFAULT_PUBLIC_FIELDS,
   DEFAULT_RECRUITER_FIELDS,
   PublicLinkDisclosure,
@@ -38,10 +41,12 @@ import "./share-achievement-choice.css";
 
 export type GuidedShareCredential = {
   id: string;
+  competencyId?: string;
   title: string;
   issuer: string;
   status: string;
   issuedAt?: string | null;
+  anchorStatus?: string | null;
   sharedWithRecruiters?: boolean;
   sharedPublicly?: boolean;
   evidenceAvailability?: EvidenceShareAvailability;
@@ -86,8 +91,9 @@ export function GuidedShareFlow({
   }) => Promise<void>;
   onCreatePublicLink?: (input: {
     credentialId: string;
+    competencyId: string;
     selectedFields: string[];
-    evidenceModes: EvidenceModes;
+    publicEvidence: PublicEvidenceCategory[];
     expiresInDays: number;
   }) => Promise<{ shareUrl: string; shareId: string; token: string; skillName: string }>;
   onEmailPublicLink?: (input: {
@@ -101,7 +107,7 @@ export function GuidedShareFlow({
   const [step, setStep] = useState<Step>("method");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [selectedFields, setSelectedFields] = useState<string[]>([...DEFAULT_RECRUITER_FIELDS]);
-  const [evidenceModes, setEvidenceModes] = useState<EvidenceModes>({ ...DEFAULT_EVIDENCE_MODES });
+  const [publicEvidence, setPublicEvidence] = useState<PublicEvidenceCategory[]>([]);
   const [reviewId, setReviewId] = useState<string | null>(null);
   const [recruiterModes, setRecruiterModes] = useState<Record<string, EvidenceModes>>({});
   const [expiresInDays, setExpiresInDays] = useState<(typeof SHARE_EXPIRY_DAYS)[number]>(7);
@@ -119,6 +125,18 @@ export function GuidedShareFlow({
 
   const selected = credentials.filter((credential) => selectedIds.has(credential.id));
   const primary = selected[0] ?? null;
+  const [publicVerification, setPublicVerification] = useState<{ id: string; result: LedgerVerifyResult } | null>(null);
+  const verificationId = step === "review" && method === "public" ? primary?.id : undefined;
+  useEffect(() => {
+    if (!verificationId) return;
+    let current = true;
+    void verifyCredentialLedgerApi(verificationId).then((result) => {
+      if (current) setPublicVerification({ id: verificationId, result });
+    });
+    return () => { current = false; };
+  }, [verificationId]);
+  const previewVerification = publicVerification?.id === verificationId ? publicVerification?.result : null;
+  const previewSignature = previewVerification?.checks?.signature;
   const activeCredential = selected.find((credential) => credential.id === reviewId) ?? primary;
   const recruiterModesFor = (credential: GuidedShareCredential): EvidenceModes => {
     const modes = { ...OMIT_EVIDENCE_MODES };
@@ -144,20 +162,24 @@ export function GuidedShareFlow({
     };
   }, [primary]);
 
-  useEffect(() => {
-    if (!primary) {
-      setEvidenceModes({ ...OMIT_EVIDENCE_MODES });
-      return;
-    }
-    setEvidenceModes(defaultEvidenceModesForAvailability(activeAvailability));
-  }, [primary?.id, activeAvailability]);
+  const previewCompetencyId = primary?.competencyId;
+  const issuedEvidence = useQuery({
+    queryKey: ["public-credential-evidence", verificationId, previewCompetencyId],
+    queryFn: ({ signal }) => getPublicEvidencePreviewApi(verificationId!, previewCompetencyId, signal),
+    enabled: Boolean(verificationId),
+    retry: (attempt, error) => attempt < 2 && (!(error instanceof ApiUnavailableError)
+      || !error.status || error.status >= 500 || error.status === 429),
+    retryDelay: (attempt) => 350 * (attempt + 1),
+  });
+  const issuedPreview = issuedEvidence.data;
+  const safePublicEvidence = publicEvidence.filter((category) => issuedPreview?.included.includes(category));
 
   const resetSelection = () => {
     setSelectedIds(new Set());
     setReviewId(null);
     setRecruiterModes({});
     setSelectedFields([...DEFAULT_RECRUITER_FIELDS]);
-    setEvidenceModes({ ...OMIT_EVIDENCE_MODES });
+    setPublicEvidence([]);
     setExpiresInDays(7);
     setAccessCodeOn(false);
     setError(null);
@@ -179,6 +201,10 @@ export function GuidedShareFlow({
   };
 
   const toggle = (id: string) => {
+    if (method === "public") {
+      setPublicEvidence([]);
+      setPublicVerification(null);
+    }
     setSelectedIds((current) => {
       if (method === "public") {
         return new Set([id]);
@@ -214,7 +240,7 @@ export function GuidedShareFlow({
   };
 
   const createPublicLink = async () => {
-    if (selected.length !== 1 || selectedFields.length === 0 || working) return;
+    if (selected.length !== 1 || !issuedPreview || issuedEvidence.isError || selectedFields.length === 0 || working) return;
     if (!onCreatePublicLink) {
       setError("Public verification links are not available right now.");
       return;
@@ -224,8 +250,9 @@ export function GuidedShareFlow({
     try {
       const created = await onCreatePublicLink({
         credentialId: selected[0].id,
+        competencyId: issuedPreview.competencyId,
         selectedFields,
-        evidenceModes,
+        publicEvidence: safePublicEvidence,
         expiresInDays,
       });
       setPublicUrl(created.shareUrl);
@@ -450,10 +477,23 @@ export function GuidedShareFlow({
           skillName={primary.title}
           learnerName={learnerName}
           issuedAt={primary.issuedAt}
+          credentialId={primary.id}
+          credentialStatus={previewVerification?.status === "revoked" ? "Revoked"
+            : previewVerification?.status === "tampered" ? "Invalid" : primary.status}
+          anchorStatus={previewVerification?.status === "verified" ? "anchored"
+            : previewVerification?.status === "pending_anchor" ? "pending"
+            : primary.anchorStatus === "failed" || primary.anchorStatus === "pending" ? primary.anchorStatus : null}
+          issuerSignatureStatus={previewSignature === "valid" || previewSignature === "invalid" || previewSignature === "missing"
+            ? previewSignature : "unknown"}
+          credentialVerified={previewVerification?.status === "verified" && previewVerification.detail !== "legacy_unverified_evidence"}
           selectedFields={selectedFields}
           onChangeFields={setSelectedFields}
-          evidenceModes={evidenceModes}
-          onChangeEvidenceModes={setEvidenceModes}
+          issuedEvidence={issuedPreview?.included ?? []}
+          publicEvidence={safePublicEvidence}
+          onChangePublicEvidence={setPublicEvidence}
+          evidenceLoading={!issuedPreview && (issuedEvidence.isPending || issuedEvidence.isFetching)}
+          evidenceError={issuedEvidence.isError}
+          onRetryEvidence={() => void issuedEvidence.refetch()}
           evidenceAvailability={activeAvailability}
           expiresInDays={expiresInDays}
           onExpiresChange={setExpiresInDays}

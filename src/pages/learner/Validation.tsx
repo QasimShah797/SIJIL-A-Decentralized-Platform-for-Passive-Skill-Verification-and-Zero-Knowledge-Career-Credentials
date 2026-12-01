@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { supabase } from "@/integrations/supabase/client";
 import { useNavigate, useParams } from "react-router-dom";
 import { LearnerWorkspaceShell } from "@/components/sijil/LearnerWorkspaceShell";
 import { PageSkeleton } from "@/components/sijil/SkeletonLoader";
@@ -12,7 +14,6 @@ import { useDeclaredSkills } from "@/hooks/useLearnerData";
 import {
   buildAllValidationSummaries,
   createFallbackValidationSummary,
-  type ValidationSummary,
 } from "@/lib/db/validation";
 import { useAuth } from "@/hooks/useAuth";
 
@@ -21,8 +22,15 @@ export default function Validation() {
   const { skillId } = useParams<{ skillId?: string }>();
   const { user } = useAuth();
   const { skills, loading: skillsLoading } = useDeclaredSkills();
-  const [result, setResult] = useState<{ userId: string; summaries: ValidationSummary[] } | null>(null);
-  const [loading, setLoading] = useState(true);
+  const queryClient = useQueryClient();
+  const userId = user?.id;
+  const { data: summaries, isLoading } = useQuery({
+    queryKey: ["competency-progress", userId, skills],
+    queryFn: () => buildAllValidationSummaries(userId!, skills, { includeAssessmentProgress: true }),
+    enabled: Boolean(userId && skills.length),
+    refetchInterval: 15_000,
+    refetchOnWindowFocus: "always",
+  });
 
   // Keep deep links working, but this screen is a non-clickable progress overview.
   useEffect(() => {
@@ -32,48 +40,28 @@ export default function Validation() {
   }, [skillId, navigate]);
 
   useEffect(() => {
-    if (!user) {
-      setResult(null);
-      setLoading(false);
-      return;
-    }
-    if (skills.length === 0) {
-      setResult(null);
-      setLoading(false);
-      return;
-    }
-    let cancelled = false;
-    let refreshing = false;
+    if (!userId) return;
     const refresh = () => {
-      if (refreshing || document.visibilityState === "hidden") return;
-      refreshing = true;
-      void buildAllValidationSummaries(user.id, skills, { includeAssessmentProgress: true })
-      .then((summaries) => {
-        if (!cancelled) setResult({ userId: user.id, summaries });
-      })
-      .finally(() => {
-        refreshing = false;
-        if (!cancelled) setLoading(false);
-      });
+      void queryClient.invalidateQueries({ queryKey: ["competency-progress", userId] });
     };
-    refresh();
-    const timer = window.setInterval(refresh, 15_000);
-    window.addEventListener("focus", refresh);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-      window.removeEventListener("focus", refresh);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, [user, skills]);
+    const channel = supabase.channel("competency-progress:" + userId);
+    for (const [table, owner] of [
+      ["peer_reviews", "learner_user_id"],
+      ["moodle_feedback", "user_id"],
+      ["lms_evidence", "user_id"],
+      ["moodle_assignments", "user_id"],
+      ["github_repos", "user_id"],
+      ["skill_evidence_links", "user_id"],
+    ]) {
+      channel.on("postgres_changes", { event: "*", schema: "public", table, filter: owner + "=eq." + userId }, refresh);
+    }
+    channel.subscribe((status) => { if (status === "SUBSCRIBED") refresh(); });
+    return () => { void supabase.removeChannel(channel); };
+  }, [queryClient, userId]);
 
-  const listSummaries = useMemo(
-    () => (result && result.userId === user?.id ? result.summaries : skills.map(createFallbackValidationSummary)),
-    [result, skills, user?.id],
-  );
+  const listSummaries = summaries ?? skills.map(createFallbackValidationSummary);
 
-  if (skillsLoading || loading) {
+  if (skillsLoading || isLoading) {
     return (
       <LearnerWorkspaceShell variant="dashboard">
         <PageSkeleton rows={4} />

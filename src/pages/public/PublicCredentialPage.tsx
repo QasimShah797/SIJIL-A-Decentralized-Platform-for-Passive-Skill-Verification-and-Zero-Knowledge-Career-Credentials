@@ -1,13 +1,12 @@
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
-import { AtsResume } from "@/components/public/AtsResume";
+import { PublicLinkDisclosure } from "@/components/wallet/ShareDisclosureScreens";
+import type { PublicEvidenceCategory } from "@/services/api/wallet.api";
 import { ShareRevokedState, ShareUnavailableState } from "@/components/public/ShareRevokedState";
 import { PublicSurfaceLayout } from "@/components/sijil/PublicSurfaceLayout";
-import { StatusBadge } from "@/components/sijil/StatusBadge";
 import { PageSkeleton } from "@/components/sijil/SkeletonLoader";
-import { mapLedgerStatusToBadge, shareShowsVerified } from "@/lib/ledger-status";
 import type { PublicCredentialResponse } from "@/lib/public-credential";
-import { getPublicCredentialApi, publicResumePhotoUrl } from "@/services/api/public-credential.api";
+import { getPublicCredentialApi } from "@/services/api/public-credential.api";
 
 export default function PublicCredentialPage() {
   const { shareToken } = useParams();
@@ -23,6 +22,8 @@ export default function PublicCredentialPage() {
     }
     let active = true;
     setLoading(true);
+    setError(null);
+    setCredential(null);
     getPublicCredentialApi(shareToken)
       .then((next) => {
         if (active) setCredential(next);
@@ -38,18 +39,16 @@ export default function PublicCredentialPage() {
     };
   }, [shareToken]);
 
-  const ledgerBadge = credential
-    ? mapLedgerStatusToBadge(credential.ledgerStatus, credential.ledgerDetail)
-    : null;
-  const ledgerVerified = shareShowsVerified({
-    ledgerStatus: credential?.ledgerStatus,
-    verified: credential?.verified,
-    detail: credential?.ledgerDetail,
-  });
+  const payload = credential?.webView?.disclosedPayload;
+  const summary = payload?.publicCredential as {
+    title?: string; issuedAt?: string; credentialId?: string; evidence?: PublicEvidenceCategory[];
+  } | undefined;
+  const signature = payload?.issuerSignatureStatus;
+  const evidence = summary?.evidence ?? [];
 
   return (
     <PublicSurfaceLayout accent="strong">
-      <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6 lg:px-8">
+      <div className="mx-auto max-w-[92rem] px-4 py-8 sm:px-6 lg:px-8">
         {loading ? (
           <PageSkeleton rows={4} />
         ) : error === "missing" || !credential ? (
@@ -60,30 +59,21 @@ export default function PublicCredentialPage() {
           <ShareUnavailableState status="expired" />
         ) : credential.status === "invalid" ? (
           <ShareUnavailableState status="invalid" />
-        ) : credential.resume ? (
-          <div className="space-y-5">
-            <p className="text-sm text-muted-foreground">
-              This page shows only the details the learner chose to share.
-            </p>
-            {ledgerBadge ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <StatusBadge variant={ledgerBadge.variant}>{ledgerBadge.label}</StatusBadge>
-                <span className="text-xs text-muted-foreground">
-                  Primary competency ledger status. Each skill is labeled separately.
-                </span>
-              </div>
-            ) : null}
-            <AtsResume
-              resume={{
-                ...credential.resume,
-                photoUrl: credential.resume.photoUrl && shareToken
-                  ? `${publicResumePhotoUrl(shareToken)}?v=profile`
-                  : credential.resume.photoUrl,
-              }}
-              photoFallbackUrl={credential.resume.photoUrl}
-              verified={ledgerVerified}
-            />
-          </div>
+        ) : credential.webView ? (
+          <PublicLinkDisclosure
+            readOnly
+            skillName={summary?.title ?? "Competency Credential"}
+            learnerName={(payload?.learner as { name?: string } | undefined)?.name ?? ""}
+            issuedAt={summary?.issuedAt}
+            credentialId={summary?.credentialId}
+            credentialStatus={credential.ledgerStatus === "tampered" ? "Invalid" : signature === "valid" ? "Active" : "Unconfirmed"}
+            issuerSignatureStatus={signature === "valid" || signature === "invalid" ? signature : "unknown"}
+            anchorStatus={credential.ledgerStatus === "verified" ? "anchored" : credential.ledgerStatus === "pending_anchor" ? "pending" : null}
+            credentialVerified={credential.verified}
+            selectedFields={credential.selectedFields}
+            issuedEvidence={evidence}
+            publicEvidence={evidence}
+          />
         ) : (
           <ShareUnavailableState status="invalid" />
         )}

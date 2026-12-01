@@ -13,6 +13,7 @@ import {
   getOwnerWalletResume,
   getWalletCompetencies,
   getWalletCompetency,
+  getPublicEvidencePreview,
   listOwnerShares,
   listRegisteredRecruiters,
   revokeWalletShare,
@@ -32,7 +33,9 @@ router.use(authMiddleware, requireLearner);
 router.get("/disclosure-preferences", asyncHandler(getDisclosurePreferences));
 router.put("/disclosure-preferences", asyncHandler(updateDisclosurePreferences));
 router.get("/competencies", asyncHandler(getWalletCompetencies));
+router.get("/public-evidence", asyncHandler(getPublicEvidencePreview));
 router.get("/competencies/:competencyId", asyncHandler(getWalletCompetency));
+router.get("/competencies/:competencyId/public-evidence", asyncHandler(getPublicEvidencePreview));
 router.post("/competencies/:competencyId/sync", asyncHandler(syncWalletCompetency));
 router.get("/competency-versions", asyncHandler(listMyCompetencyVersions));
 router.post("/competency-versions", asyncHandler(createPendingCompetencyVersion));

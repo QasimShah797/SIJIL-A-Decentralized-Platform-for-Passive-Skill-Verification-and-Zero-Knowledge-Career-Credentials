@@ -1,6 +1,6 @@
 import { ZKP_UI_ENABLED } from "@/lib/zkp-ui";
 import { SharedPrivateVerificationPanel } from "@/components/recruiter/SharedPrivateVerificationPanel";
-import { Award, CalendarDays, ChartNoAxesColumnIncreasing, ChevronDown, GitCommitHorizontal, Target, ClipboardCheck, ExternalLink, Github, GraduationCap, UsersRound } from "lucide-react";
+import { Award, CalendarDays, ChartNoAxesColumnIncreasing, ChevronDown, GitCommitHorizontal, Target, ClipboardCheck, ExternalLink, FileText, Github, GraduationCap, Star, UsersRound } from "lucide-react";
 import { buildEvidenceLedger, inspectorViewFromLedger } from "@/lib/public-credential";
 import type { SharedCredentialView } from "@/lib/shared-presentation";
 import { SsiVerifyCredentialCard } from "@/components/recruiter/SsiVerifyCredentialCard";
@@ -134,9 +134,19 @@ export function sharedEvidenceForSkill(card: RecruiterSkillCard) {
   const primary = parent?.competencyId === card.competencyId || (!parent?.competencyId && (!skill || skill.primary === true));
   const evidence = asRecord(skill?.evidence) ?? (primary ? asRecord(rootEvidence.completeEvidencePackage) ?? rootEvidence : {});
   const modes = asRecord(card.payload.evidenceModes);
+  const snapshot = asRecord(card.payload.recruiterEvidenceDetails);
+  const current = snapshot?.version === 1 && snapshot.competencyId === card.competencyId;
+  const records = (value: unknown) => Array.isArray(value) ? value.flatMap((row) => asRecord(row) ?? []) : [];
+  const moodle = current ? records(snapshot?.moodle).filter((row) =>
+    asText(row.course) && asText(row.activity) && numberOrNull(row.obtainedMarks) != null
+    && (numberOrNull(row.maximumMarks) ?? 0) > 0 && numberOrNull(row.percentage) != null) : [];
+  const reviews = current ? records(snapshot?.reviews).filter((row) =>
+    ["GitHub Contributor", "Moodle Teacher"].includes(asText(row.source)) && formatCommitDate(row.submittedAt)) : [];
   const categories = PROFILE_EVIDENCE.filter(({ key, field }) => {
     const value = evidence[key];
     if (modes?.[field] === "omit" || modes?.[field] === "private") return false;
+    if (key === "lms") return card.selectedFields.includes(field) && moodle.length > 0;
+    if (key === "peerReviews") return card.selectedFields.includes(field) && reviews.length > 0;
     return (card.selectedFields.includes(field) || card.selectedFields.includes("complete_evidence_package"))
       && (Array.isArray(value) ? value.length > 0 : Object.keys(asRecord(value) ?? {}).length > 0);
   });
@@ -146,11 +156,12 @@ export function sharedEvidenceForSkill(card: RecruiterSkillCard) {
     evidence: Object.fromEntries(categories.map(({ key }) => [key, evidence[key]])),
   };
   const ledger = buildEvidenceLedger(scopedPayload, card.competencyId, selected);
-  return { categories, evidence, ledger, inspector: inspectorViewFromLedger(ledger) };
+  return { categories, evidence, ledger, inspector: inspectorViewFromLedger(ledger), moodle, reviews };
 }
 
 function SharedEvidenceRows({ card }: { card: RecruiterSkillCard }) {
-  const { categories, evidence, ledger, inspector } = sharedEvidenceForSkill(card);
+  const { categories, evidence, ledger, inspector, moodle, reviews } = sharedEvidenceForSkill(card);
+  const courseCount = new Set(moodle.map((row) => asText(row.course))).size;
   return (
     <section className="candidate-evidence" aria-label="Shared evidence">
       <h3>Shared Evidence ({categories.length})</h3>
@@ -158,18 +169,15 @@ function SharedEvidenceRows({ card }: { card: RecruiterSkillCard }) {
       {categories.map(({ source, key, label, icon: Icon }) => {
         const rows = ledger.filter((item) => item.source === source);
         const summary = asRecord(evidence[key]);
-        const reviewCount = numberOrNull(summary?.reviewCount);
-        const courseCount = numberOrNull(summary?.courseCount);
-        const assignmentCount = numberOrNull(summary?.assignmentCount);
         const description = source === "practical_task" ? "Completed assessment"
-          : source === "peer_review" && reviewCount != null ? `${reviewCount} shared ${reviewCount === 1 ? "review" : "reviews"}`
-          : source === "lms" && courseCount != null && assignmentCount != null
-            ? `${courseCount} ${courseCount === 1 ? "course" : "courses"}, ${assignmentCount} ${assignmentCount === 1 ? "assignment" : "assignments"}`
+          : source === "peer_review" ? `${reviews.length} shared ${reviews.length === 1 ? "review" : "reviews"}`
+          : source === "lms"
+            ? `${countLabel(courseCount, "course")} · ${gradedCountLabel(moodle)}`
             : asText(summary?.summary) || rows[0]?.detail || asText(summary?.status) || "Shared evidence";
         const repositoryCount = typeof summary?.repositoryCount === "number" ? summary.repositoryCount : inspector.github.repos;
 
         return (
-          <details className="candidate-evidence-row" key={card.id + ":" + source} open={source === "github" || source === "practical_task" || undefined}>
+          <details className="candidate-evidence-row" key={card.id + ":" + source} open>
             <summary>
               <Icon className="size-6 shrink-0 text-sijil-blue" aria-hidden="true" />
               <span className="min-w-0 flex-1">
@@ -177,18 +185,12 @@ function SharedEvidenceRows({ card }: { card: RecruiterSkillCard }) {
                 <span className="block break-words text-xs text-slate-600">
                   {source === "github" && repositoryCount > 0
                     ? repositoryCount + (repositoryCount === 1 ? " repository" : " repositories") + (inspector.github.languages.length ? " · " + inspector.github.languages.join(", ") : "")
-                    : source === "peer_review" && rows.length > 0 ? rows.length + (rows.length === 1 ? " shared review" : " shared reviews")
                     : description}
                 </span>
               </span>
-              {source === "lms" && inspector.lmsRows.length === 1 && inspector.lmsRows[0].scorePercent != null && (
-                <span className="hidden border-l border-blue-100 pl-3 text-xs sm:block">
-                  Score <strong className="block text-sm text-sijil-blue">{inspector.lmsRows[0].scoreLabel}</strong>
-                </span>
-              )}
-              {(source === "github" || source === "peer_review") && rows.length > 0 && (
+              {source === "github" && rows.length > 0 && (
                 <span className="hidden shrink-0 rounded-full bg-blue-50 px-2.5 py-1 text-xs font-semibold text-sijil-blue md:inline">
-                  {source === "github" ? "View Repositories" : "View Reviews"}
+                  View Repositories
                 </span>
               )}
               <ChevronDown className="candidate-evidence-chevron size-4 shrink-0 text-sijil-blue" aria-hidden="true" />
@@ -197,6 +199,10 @@ function SharedEvidenceRows({ card }: { card: RecruiterSkillCard }) {
               <SharedGithubTable repos={inspector.githubRepos} summary={summary} />
             ) : source === "practical_task" ? (
               <SharedPracticalStats summary={summary ?? {}} fallback={inspector.practicalSummary} />
+            ) : source === "lms" ? (
+              <SharedMoodleGrades rows={moodle} />
+            ) : source === "peer_review" ? (
+              <SharedPeerReviews rows={reviews} />
             ) : rows.length ? (
               <ul className="space-y-2 border-t border-blue-100 px-4 py-3 text-sm">
                 {rows.map((item) => (
@@ -216,6 +222,80 @@ function SharedEvidenceRows({ card }: { card: RecruiterSkillCard }) {
       })}
     </section>
   );
+}
+
+function countLabel(count: number, singular: string) {
+  return `${count} ${singular}${count === 1 ? "" : "s"}`;
+}
+
+function gradedCountLabel(rows: Record<string, unknown>[]) {
+  if (rows.every((row) => row.kind === "assignment")) return countLabel(rows.length, "graded assignment");
+  if (rows.every((row) => row.kind === "quiz")) return `${rows.length} graded ${rows.length === 1 ? "quiz" : "quizzes"}`;
+  return `${rows.length} graded ${rows.length === 1 ? "activity" : "activities"}`;
+}
+
+function SharedMoodleGrades({ rows }: { rows: Record<string, unknown>[] }) {
+  const courses = new Map<string, typeof rows>();
+  for (const row of rows) {
+    const course = asText(row.course);
+    const group = courses.get(course) ?? [];
+    group.push(row);
+    courses.set(course, group);
+  }
+  return <div className="candidate-shared-details">
+    {[...courses].map(([course, grades]) => {
+      const showFeedback = grades.some((row) => asText(row.feedback));
+      return <section key={course}>
+        <h4 className="candidate-grade-course"><span><GraduationCap size={18} aria-hidden="true" />{course}</span><small>{gradedCountLabel(grades)}</small></h4>
+        <div className="candidate-commit-table candidate-grade-table" tabIndex={0} role="region" aria-label={`${course} grades`}>
+          <table aria-label={`Shared Moodle grades for ${course}`}>
+            <thead><tr>
+              <th scope="col">Activity</th><th scope="col">Marks</th><th scope="col">Percentage</th>
+              <th scope="col">Status</th><th scope="col">Graded On</th>{showFeedback && <th scope="col">Teacher Feedback</th>}
+            </tr></thead>
+            <tbody>{grades.map((row, index) => <tr key={index}>
+              <td><span className="candidate-detail-inline"><FileText size={15} aria-hidden="true" /><strong>{asText(row.activity)}</strong></span></td>
+              <td className="whitespace-nowrap font-semibold">{numberOrNull(row.obtainedMarks)} / {numberOrNull(row.maximumMarks)}</td>
+              <td><span className="candidate-graded-badge">{numberOrNull(row.percentage)}%</span></td>
+              <td><span className="candidate-graded-badge">Graded</span></td>
+              <td>{formatCommitDate(row.gradedOn)}</td>
+              {showFeedback && <td className="candidate-shared-feedback">{asText(row.feedback)}</td>}
+            </tr>)}</tbody>
+          </table>
+        </div>
+      </section>;
+    })}
+  </div>;
+}
+
+function SharedPeerReviews({ rows }: { rows: Record<string, unknown>[] }) {
+  return <div className="candidate-shared-details">
+    {rows.map((row, index) => {
+      const reviewer = asText(row.reviewer);
+      const source = asText(row.source);
+      const rating = numberOrNull(row.rating);
+      const recommendation = asText(row.recommendation);
+      const feedback = asText(row.feedback);
+      return <article className="candidate-peer-detail" key={index}>
+        <div className="candidate-peer-header">
+          <div className="candidate-peer-identity"><span aria-hidden="true">{(reviewer || source)[0]}</span><div>
+            {reviewer && <strong>{reviewer}</strong>}<p>{source}</p>
+          </div></div>
+          {(asText(row.project) || asText(row.competency)) && <div className="candidate-peer-context">
+            {asText(row.project) && <p>{source === "Moodle Teacher" ? "Course" : "Project"}: {asText(row.project)}</p>}
+            {asText(row.competency) && <p>Competency: {asText(row.competency)}</p>}
+          </div>}
+          {rating != null && Number.isInteger(rating) && rating >= 1 && rating <= 5 && <div className="candidate-peer-rating">
+            <span aria-hidden="true">{[1, 2, 3, 4, 5].map((star) => <Star key={star} size={17} className={star <= rating ? "fill-amber-500 text-amber-500" : "text-slate-400"} />)}</span>
+            <strong>{rating} / 5</strong>
+          </div>}
+          {recommendation && <span className={/^(support|recommended)$/i.test(recommendation) ? "candidate-graded-badge" : "candidate-review-badge"}>{recommendation}</span>}
+          <span className="candidate-detail-inline"><CalendarDays size={15} aria-hidden="true" />{formatCommitDate(row.submittedAt)}</span>
+        </div>
+        {feedback && <p className="candidate-peer-feedback"><strong>Review Feedback:</strong> {feedback}</p>}
+      </article>;
+    })}
+  </div>;
 }
 
 function numberOrNull(value: unknown) {

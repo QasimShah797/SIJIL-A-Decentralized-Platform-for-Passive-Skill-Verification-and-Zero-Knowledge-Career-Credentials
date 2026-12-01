@@ -46,7 +46,7 @@ type ImportableReview = {
   evidenceUrl: string;
   rating: null;
   recommendation: string;
-  kind: "pr-review" | "pr-comment";
+  kind: "pr-review" | "pr-comment" | "issue-comment";
   prNumber: number;
   reviewState?: string;
   reviewDate: string;
@@ -272,6 +272,25 @@ async function collectReviewsForPullRequest(
     }
   }
 
+  const discussion = await fetch(
+    `${GH}/repos/${fullName}/issues/${prNumber}/comments?per_page=100`, { headers },
+  );
+  if (discussion.ok) {
+    const comments = await discussion.json() as Array<Record<string, unknown>>;
+    for (const comment of comments) {
+      const reviewerLogin = (comment.user as { login?: string } | undefined)?.login;
+      const body = String(comment.body ?? "").trim();
+      if (!reviewerLogin || !body || !comment.created_at) continue;
+      items.push({
+        externalReference: `github:issue-comment:${fullName}#${prNumber}:${comment.id}`,
+        reviewerLogin, body, prNumber, rating: null, kind: "issue-comment",
+        evidenceLabel: `${repoName} PR #${prNumber} discussion comment`,
+        evidenceUrl: String(comment.html_url ?? prUrl),
+        recommendation: CONTEXT_RECOMMENDATION.SUPPORT,
+        reviewDate: String(comment.created_at),
+      });
+    }
+  }
   return items;
 }
 
@@ -283,15 +302,18 @@ export async function importGitHubReviewsForEvidence(
   target: GitHubImportTarget,
   ghConn: GitHubConnection,
 ): Promise<number> {
-  const fullName = target.repo_full_name
-    ?? (target.metadata?.full_name as string | undefined);
   const repoId = target.github_repo_id;
-  if (!fullName || !repoId || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(fullName)) return 0;
+  if (target.user_id !== userId || target.source.toLowerCase() !== "github" || !repoId) return 0;
+  const { data: syncedRepo } = await supabaseService.client.from("github_repos")
+    .select("full_name, linked_skill_id").eq("user_id", userId).eq("repo_id", repoId).maybeSingle();
+  const fullName = syncedRepo?.full_name ?? target.repo_full_name
+    ?? (target.metadata?.full_name as string | undefined);
+  if (!fullName || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(fullName)) return 0;
 
   const learnerLogin = ghConn.username.toLowerCase();
   const projectId = `gh-${repoId}`;
 
-  const contributorLogins = await syncContributorsForRepo(userId, target, ghConn);
+  const contributorLogins = await syncContributorsForRepo(userId, { ...target, repo_full_name: fullName }, ghConn);
 
   let skillId: string | null = null;
   let skillName = target.linked_skill_name ?? "General";
@@ -301,10 +323,9 @@ export async function importGitHubReviewsForEvidence(
       .from("skill_evidence_links")
       .select("skill_id, declared_skills(name)")
       .eq("evidence_record_id", target.evidence_record_id)
-      .eq("user_id", userId)
-      .limit(1);
+      .eq("user_id", userId);
 
-    const skillLink = skillLinks?.[0] as {
+    const skillLink = (skillLinks?.length === 1 ? skillLinks[0] : undefined) as {
       skill_id: string;
       declared_skills: { name: string } | { name: string }[] | null;
     } | undefined;
@@ -317,32 +338,24 @@ export async function importGitHubReviewsForEvidence(
   }
 
   if (!skillId && target.github_repo_id != null) {
-    const { data: repo } = await supabaseService.client.from("github_repos")
-      .select("linked_skill_id").eq("user_id", userId).eq("repo_id", target.github_repo_id).maybeSingle();
-    if (repo?.linked_skill_id) {
+    if (syncedRepo?.linked_skill_id) {
       const { data: skill } = await supabaseService.client.from("declared_skills")
-        .select("id, name").eq("user_id", userId).eq("id", repo.linked_skill_id).maybeSingle();
+        .select("id, name").eq("user_id", userId).eq("id", syncedRepo.linked_skill_id).maybeSingle();
       skillId = skill?.id ?? null;
       skillName = skill?.name ?? skillName;
     }
   }
+  if (!skillId) return 0;
 
-  let existingQuery = supabaseService.client
+  const { data: existing, error: lookupError } = await supabaseService.client
     .from("peer_reviews")
-    .select("external_reference")
-    .eq("learner_user_id", userId);
-
-  existingQuery = target.evidence_record_id
-    ? existingQuery.eq("evidence_record_id", target.evidence_record_id)
-    : existingQuery.eq("project_id", projectId);
-
-  const { data: existing } = await existingQuery;
-
-  const existingRefs = new Set(
-    (existing ?? [])
-      .map((r) => r.external_reference as string)
-      .filter(Boolean),
-  );
+    .select("id, external_reference, skill_id, status, context_status, review_source")
+    .eq("learner_user_id", userId)
+    .eq("project_id", projectId);
+  if (lookupError) return 0;
+  const existingByReference = new Map((existing ?? []).map((row) =>
+    [String(row.external_reference ?? "").toLowerCase(), row],
+  ));
 
   const baseReview = {
     learner_user_id: userId,
@@ -362,10 +375,24 @@ export async function importGitHubReviewsForEvidence(
 
   try {
     const pulls = await fetchPullRequests(fullName, ghConn.token);
+    const seenPulls = new Set(pulls.map((pr) => Number(pr.number)));
+    for (const row of existing ?? []) {
+      if (row.review_source !== REVIEW_SOURCE.GITHUB
+        || (row.status !== "pending" && row.context_status !== CONTEXT_STATUS.PENDING && row.skill_id)) continue;
+      const ref = String(row.external_reference ?? "");
+      const match = /^github:(?:issue-comment|pr-review|pr-comment):([^#]+)#(\d+):\d+$/.exec(ref);
+      if (!match || match[1].toLowerCase() !== fullName.toLowerCase()) continue;
+      const number = Number(match[2]);
+      if (seenPulls.has(number)) continue;
+      seenPulls.add(number);
+      const response = await fetch(`${GH}/repos/${fullName}/pulls/${number}`, { headers: ghHeaders(ghConn.token) });
+      if (response.ok) pulls.push(await response.json() as Record<string, unknown>);
+    }
 
     for (const pr of pulls) {
       const author = pr.user as { login?: string } | null;
-      if (!skillId || author?.login?.trim().toLowerCase() !== learnerLogin) continue;
+      const base = pr.base as { repo?: { id?: number } } | undefined;
+      if (base?.repo?.id !== repoId || author?.login?.trim().toLowerCase() !== learnerLogin) continue;
       const prNumber = pr.number as number;
       const prUrl = (pr.html_url as string) ?? target.repository_url;
       const candidates = await collectReviewsForPullRequest(
@@ -378,10 +405,8 @@ export async function importGitHubReviewsForEvidence(
 
       for (const item of candidates) {
         if (isLearnerLogin(item.reviewerLogin, learnerLogin)) continue;
-        if (existingRefs.has(item.externalReference)) continue;
-
         const knownContributor = isKnownContributor(item.reviewerLogin, contributorLogins);
-        const ok = await insertImportedReview({
+        const review = {
           ...baseReview,
           reviewer_name: item.reviewerLogin,
           ...reviewTrustFields(knownContributor ? "Same repo contributor" : "GitHub reviewer", knownContributor),
@@ -400,11 +425,23 @@ export async function importGitHubReviewsForEvidence(
           external_reference: item.externalReference,
           review_date: item.reviewDate,
           reviewed_at: item.reviewDate,
-        });
-
-        if (ok) {
-          existingRefs.add(item.externalReference);
-          imported += 1;
+        };
+        const previous = existingByReference.get(item.externalReference.toLowerCase());
+        if (!previous && item.kind !== "issue-comment") {
+          if (await insertImportedReview(review)) imported += 1;
+        } else if (previous && knownContributor && previous.review_source === REVIEW_SOURCE.GITHUB
+          && (!previous.skill_id || previous.skill_id === skillId)
+          && (previous.status === "pending" || previous.status === "completed")
+          && (previous.status === "pending" || !previous.skill_id || previous.context_status === CONTEXT_STATUS.PENDING)) {
+          // Refresh only after fetching the exact submitted record on the learner's PR.
+          const { data: updated } = await supabaseService.client.from("peer_reviews")
+            .update(review)
+            .eq("id", previous.id)
+            .eq("learner_user_id", userId)
+            .eq("project_id", projectId)
+            .eq("status", previous.status)
+            .select("id");
+          if (updated?.length) imported += 1;
         }
       }
     }
@@ -452,7 +489,7 @@ export async function resolveGitHubImportTarget(
   if (opts.evidenceId) {
     const { data } = await supabaseService.client
       .from("evidence_records")
-      .select("id, user_id, source, repository_name, repository_url, repo_full_name, github_repo_id, metadata")
+      .select("id, user_id, source, repository_name, repository_url, github_repo_id, metadata")
       .eq("id", opts.evidenceId)
       .eq("user_id", userId)
       .maybeSingle();
@@ -470,7 +507,7 @@ export async function resolveGitHubImportTarget(
     const [{ data: evidence }, { data: repo }] = await Promise.all([
       supabaseService.client
         .from("evidence_records")
-        .select("id, user_id, source, repository_name, repository_url, repo_full_name, github_repo_id, metadata")
+        .select("id, user_id, source, repository_name, repository_url, github_repo_id, metadata")
         .eq("user_id", userId)
         .eq("github_repo_id", repoId)
         .maybeSingle(),
@@ -509,7 +546,7 @@ export async function importGitHubReviewsForAllSyncedRepos(
 
   const { data: records } = await supabaseService.client
     .from("evidence_records")
-    .select("id, user_id, source, repository_name, repository_url, repo_full_name, github_repo_id, metadata")
+    .select("id, user_id, source, repository_name, repository_url, github_repo_id, metadata")
     .eq("user_id", userId)
     .eq("source", "GitHub");
 

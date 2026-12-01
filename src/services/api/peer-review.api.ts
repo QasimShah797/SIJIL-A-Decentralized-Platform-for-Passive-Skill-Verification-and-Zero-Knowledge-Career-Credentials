@@ -130,7 +130,7 @@ export async function resendPeerReviewInvitationApi(
 
 export async function submitPeerReviewApi(input: {
   token: string;
-  rating: number;
+  rating?: number;
   feedback: string;
   recommendation: string;
 }): Promise<PeerReview> {

@@ -70,7 +70,7 @@ export interface CreatePeerReviewInviteInput {
 
 export interface SubmitPeerReviewInput {
   token: string;
-  rating: number;
+  rating?: number;
   feedback: string;
   recommendation?: string;
   reviewerEmail?: string;

@@ -2,6 +2,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { MOODLE_SITE_URL, normalizeMoodleSiteUrl } from "@/lib/moodle-integration";
 import type { DeclaredSkill } from "@/lib/sijil-data";
 import { rowToReview } from "@/lib/db/peer-reviews";
+import { normalizeSkillName } from "@/lib/skill-review-filter";
 import {
   attemptTaskLabel,
   fetchAttempt,
@@ -131,8 +132,9 @@ async function fetchMoodleEvidenceForSkill(
     const text = String(row.feedback_text ?? "").trim();
     if (assignmentId && text) feedbackByAssignment.set(assignmentId, text);
     const source = String((row.raw as { source?: string } | null)?.source ?? "");
-    if (assignmentId && text && Number(row.grader_id) > 0
-      && /^mod_assign_get_(?:submission_status|grades)(?:\.|$)/.test(source)) {
+    const releasedFeedbackPlugin = /^mod_assign_get_submission_status\.lastattempt\.feedbackplugins(?:\.|$)/.test(source);
+    if (assignmentId && text && (releasedFeedbackPlugin || (Number(row.grader_id) > 0
+      && /^mod_assign_get_(?:submission_status|grades)(?:\.|$)/.test(source)))) {
       reviewsByAssignment.set(assignmentId, { text, syncedAt: String(row.synced_at ?? "") });
     }
   }
@@ -206,49 +208,35 @@ async function fetchMoodleEvidenceForSkill(
   return { items, hasCompletedReview };
 }
 
-function reviewMatchesSkill(
-  row: Record<string, unknown>,
-  skillId: string,
-  skillName: string,
-): boolean {
-  const rowSkillId = row.skill_id as string | null | undefined;
-  if (rowSkillId) return rowSkillId === skillId;
-  return String(row.skill ?? row.competency_name ?? "")
-    .trim()
-    .toLowerCase() === skillName.trim().toLowerCase();
-}
-
-async function fetchPeerReviewsForSkill(
-  userId: string,
-  skillId: string,
-  skillName: string,
-) {
-  const [{ data: bySkillId, error: byIdError }, { data: legacyByName, error: byNameError }] = await Promise.all([
-    supabase
-      .from("peer_reviews")
-      .select("*")
-      .eq("learner_user_id", userId)
-      .eq("skill_id", skillId)
+async function fetchPeerReviews(userId: string, skillId: string) {
+  const results = await Promise.all([
+    supabase.from("peer_reviews").select("*").eq("learner_user_id", userId).eq("skill_id", skillId)
       .order("created_at", { ascending: false }),
-    supabase
-      .from("peer_reviews")
-      .select("*")
-      .eq("learner_user_id", userId)
-      .is("skill_id", null)
-      .eq("skill", skillName)
+    supabase.from("peer_reviews").select("*").eq("learner_user_id", userId).is("skill_id", null)
       .order("created_at", { ascending: false }),
   ]);
+  return results.flatMap(({ data, error }) => error ? [] : data ?? []);
+}
 
-  if (byIdError && byNameError) return [];
+const completedReviewStatuses = ["completed", "reviewed", "submitted", "approved", "accepted", "verified"];
 
-  const seen = new Set<string>();
-  return [...(bySkillId ?? []), ...(legacyByName ?? [])]
-    .filter((row) => {
-      const id = row.id as string;
-      if (seen.has(id)) return false;
-      seen.add(id);
-      return reviewMatchesSkill(row as Record<string, unknown>, skillId, skillName);
-    });
+function isCompletedGitHubReview(row: Record<string, unknown>, completedInvite: boolean): boolean {
+  const source = String(row.review_source ?? row.source ?? "").trim().toLowerCase();
+  const hasWrittenFeedback = [row.review_text, row.comment].some((value) => typeof value === "string" && value.trim());
+  const rating = Number(row.rating);
+  const isGitHubDecision = row.review_source === "github"
+    && String(row.external_reference ?? "").startsWith("github:pr-review:")
+    && ["Support", "Needs More Evidence"].includes(String(row.recommendation));
+  return (source === "github" || (source === "sijil" && String(row.source).trim().toLowerCase() === "github"))
+    && Number.isFinite(Date.parse(String(row.reviewed_at ?? "")))
+    && (hasWrittenFeedback || (Number.isInteger(rating) && rating >= 1 && rating <= 5) || isGitHubDecision)
+    && (completedInvite
+      ? ["Context Pending", "Context Verified"].includes(String(row.context_status))
+        && ["Contributor Pending Verification", "Contributor Verified"].includes(String(row.contributor_verification))
+      : row.context_status === "Context Verified" && row.contributor_verification === "Contributor Verified")
+    && [completedInvite && row.status === "pending" ? "completed" : row.status, row.review_status, row.verification_status].every((status) =>
+      status == null || completedReviewStatuses.includes(String(status).trim().toLowerCase()),
+    );
 }
 
 function pushEvidenceRow(
@@ -305,6 +293,7 @@ export async function buildValidationSummary(
     supportingRecords,
     evidenceLinks,
     reviewRows,
+    completedInvites,
     attempt,
     completedMcq,
     credentials,
@@ -322,8 +311,7 @@ export async function buildValidationSummary(
       .from("github_repos")
       .select("*")
       .eq("user_id", userId)
-      .eq("linked_skill_id", skill.id)
-      .limit(10),
+      .eq("linked_skill_id", skill.id),
     supabase
       .from("supporting_records")
       .select("*")
@@ -339,9 +327,13 @@ export async function buildValidationSummary(
       { data: [], error: null },
     ),
     safeQuery(
-      () => fetchPeerReviewsForSkill(userId, skill.id, skill.name),
+      () => fetchPeerReviews(userId, skill.id),
       [],
     ),
+    safeQuery(() => supabase.from("peer_review_invites")
+      .select("id, project_id, completed_review_id")
+      .eq("learner_user_id", userId).eq("skill_id", skill.id).eq("status", "completed"),
+    { data: [] }),
     safeQuery(() => options?.includeAssessmentProgress ? fetchAttempt(userId, skill.id) : resolveAttempt(userId, skill.id), null),
     options?.includeAssessmentProgress ? safeQuery(() => fetchLatestCompletedMcqAttemptResult(userId, skill.id), null) : null,
     options?.includeAssessmentProgress ? [] : safeQuery(() => fetchCredentials(userId), []),
@@ -355,17 +347,38 @@ export async function buildValidationSummary(
     }>(`/credentials/readiness/${encodeURIComponent(skill.id)}`), null) : null,
   ]);
 
-  const skillReviews = reviewRows.map((row: Record<string, unknown>) => rowToReview(row));
-  const hasEligiblePeerReview = moodleEvidence.hasCompletedReview || reviewRows.some((row: Record<string, unknown>) =>
-    row.learner_user_id === userId &&
-    row.skill_id === skill.id &&
-    row.context_status === "Context Verified" &&
-    row.contributor_verification === "Contributor Verified" &&
-    Number.isFinite(Date.parse(String(row.reviewed_at ?? ""))) &&
-    ![row.status, row.review_status, row.verification_status].some((status) =>
-      status != null && !["completed", "reviewed", "approved", "accepted", "verified"].includes(String(status).trim().toLowerCase()),
-    ),
-  );
+  const projects = new Set((ghRepos.data ?? []).map((repo) => "gh-" + repo.repo_id));
+  for (const link of evidenceLinks.data ?? []) {
+    for (const record of [link.evidence_records].flat()) {
+      if (record?.user_id !== userId || record.source !== "GitHub") continue;
+      projects.add("ev-" + record.id);
+      if (record.github_repo_id) projects.add("gh-" + record.github_repo_id);
+    }
+  }
+  const skillReviewRows = reviewRows.filter((row: Record<string, unknown>) => {
+    if (row.learner_user_id !== userId || (row.user_id != null && row.user_id !== userId)
+      || (row.skill_id != null && row.skill_id !== skill.id)) return false;
+    if (row.skill_id === skill.id) return true;
+    return [row.skill, row.competency_name].some((name) =>
+      typeof name === "string" && normalizeSkillName(name) === normalizeSkillName(skill.name),
+    );
+  });
+  const skillReviews = skillReviewRows.map((row: Record<string, unknown>) => rowToReview(row));
+  const invitesByReview = new Map((completedInvites.data ?? []).map(
+    (invite: { id: string; project_id: string; completed_review_id: string }) => [invite.completed_review_id, invite] as const,
+  ));
+  const hasEligiblePeerReview = moodleEvidence.hasCompletedReview || skillReviewRows.some((row: Record<string, unknown>) => {
+    const invite = invitesByReview.get(row.id) as { id: string; project_id: string } | undefined;
+    const completedInvite = Boolean(invite && row.skill_id === skill.id
+      && row.project_id === invite.project_id && row.external_reference === `sijil-invite:${invite.id}`);
+    if (!isCompletedGitHubReview(row, completedInvite)) return false;
+    const projectId = typeof row.project_id === "string" ? row.project_id : "";
+    const evidenceId = row.evidence_record_id ? "ev-" + row.evidence_record_id : "";
+    // Verify linked context when the review references a project, including older name-only rows.
+    return projectId || evidenceId
+      ? projects.has(projectId) || projects.has(evidenceId)
+      : row.skill_id === skill.id;
+  });
   const rows: ValidationSummary["rows"] = [];
   const inWallet = options?.includeAssessmentProgress ? Boolean(issuance?.credentialId) : credentials.some(
     (c) => c.skill.trim().toLowerCase() === skill.name.trim().toLowerCase(),
@@ -392,7 +405,7 @@ export async function buildValidationSummary(
       role: "Code contribution",
     });
   }
-  for (const r of ghRepos.data ?? []) {
+  for (const r of (ghRepos.data ?? []).slice(0, 10)) {
     pushEvidenceRow(rows, {
       name: String(r.repo_name ?? r.full_name ?? "Repository"),
       type: "GitHub",

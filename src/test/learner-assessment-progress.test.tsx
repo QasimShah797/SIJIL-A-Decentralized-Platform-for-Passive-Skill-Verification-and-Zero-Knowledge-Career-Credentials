@@ -46,6 +46,8 @@ let legacyRows: FixtureRow[];
 let peerRows: FixtureRow[];
 const verifiedReview = {
   id: "review-1",
+  source: "GitHub",
+  comment: "Written review",
   learner_user_id: "learner-1",
   skill_id: skill.id,
   skill: skill.name,

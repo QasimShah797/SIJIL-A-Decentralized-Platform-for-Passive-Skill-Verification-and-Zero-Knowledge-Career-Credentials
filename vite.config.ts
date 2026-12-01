@@ -65,6 +65,12 @@ export default defineConfig(({ mode }) => ({
     hmr: {
       overlay: false,
     },
+    watch: {
+      ignored: [
+        "**/.peer-workflow-preview{,/**}",
+        "**/artifacts/{peer-review-workflow,competency-progress,competency-progress-restored}{,/**}",
+      ],
+    },
   },
   plugins: [react(), zkpArtifactPlugin(__dirname), mode === "development" && componentTagger()].filter(Boolean),
   resolve: {

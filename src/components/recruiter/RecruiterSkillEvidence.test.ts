@@ -15,9 +15,9 @@ const card: RecruiterSkillCard = {
 };
 
 describe("candidate shared evidence rows", () => {
-  it("shows scoped summary-only evidence and excludes another skill's evidence", () => {
+  it("hides legacy Moodle counts and another skill's evidence", () => {
     const result = sharedEvidenceForSkill(card);
-    expect(result.categories.map(({ label }) => label)).toEqual(["Moodle Learning"]);
+    expect(result.categories).toEqual([]);
     expect(result.ledger).toEqual([]);
   });
 
@@ -31,6 +31,31 @@ describe("candidate shared evidence rows", () => {
 });
 
 describe("recruiter competency detail panels", () => {
+  it("renders released zero marks and unrated review feedback from the authorized snapshot", () => {
+    render(createElement(RecruiterCompetencyDetail, {
+      section: "evidence",
+      card: { ...card, payload: {
+        ...card.payload,
+        evidenceModes: { lms_evidence: "details", peer_reviews: "details" },
+        recruiterEvidenceDetails: {
+          version: 1, competencyId: "python",
+          moodle: [{ course: "Fixture course", activity: "Graded activity", kind: "assignment",
+            obtainedMarks: 0, maximumMarks: 100, percentage: 0, gradedOn: "2026-11-20T12:00:00Z" },
+          { course: "Fixture course", activity: "Pending activity" }],
+          reviews: [{ source: "Moodle Teacher", project: "Fixture course", competency: "Python",
+            rating: null, recommendation: "", feedback: "Teacher feedback fixture", submittedAt: "2026-11-20T12:00:00Z" }],
+        },
+      } },
+    }));
+    const table = screen.getByRole("table", { name: "Shared Moodle grades for Fixture course" });
+    expect(within(table).getByText("0 / 100")).toBeVisible();
+    expect(within(table).getByText("0%")).toBeVisible();
+    expect(screen.queryByText("Pending activity")).toBeNull();
+    expect(screen.getByText("1 course · 1 graded assignment")).toBeVisible();
+    expect(screen.getByText("Teacher feedback fixture")).toBeVisible();
+    expect(screen.queryByText(/\/ 5$/)).toBeNull();
+  });
+
   it("renders only disclosed commit and assessment values in the expanded panels", () => {
     render(createElement(RecruiterCompetencyDetail, {
       section: "evidence",

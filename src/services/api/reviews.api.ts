@@ -102,7 +102,7 @@ export async function getReviewRequestByTokenApi(
 export async function submitContextReviewApi(
   token: string,
   body: {
-    rating: number;
+    rating?: number;
     feedback: string;
     recommendation?: ContextRecommendation;
     reviewerEmail?: string;

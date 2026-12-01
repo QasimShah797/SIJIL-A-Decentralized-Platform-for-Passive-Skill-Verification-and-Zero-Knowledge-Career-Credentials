@@ -63,7 +63,6 @@ type EvidenceRow = {
   source: string;
   repository_name: string;
   repository_url: string;
-  repo_full_name: string | null;
   github_repo_id: number | null;
   metadata: Record<string, unknown> | null;
 };
@@ -288,8 +287,7 @@ async function resolveProject(userId: string, projectId: string): Promise<Resolv
 
   if (parsed.kind === "ev") {
     const evidence = await getEvidenceForUser(userId, parsed.id);
-    const repoFullName = evidence.repo_full_name
-      ?? (evidence.metadata?.full_name as string | undefined)
+    const repoFullName = (evidence.metadata?.full_name as string | undefined)
       ?? evidence.repository_name;
     return {
       projectId,
@@ -313,7 +311,7 @@ async function resolveProject(userId: string, projectId: string): Promise<Resolv
       .maybeSingle(),
     supabaseService.client
       .from("evidence_records")
-      .select("id, repository_name, repository_url, repo_full_name, source, metadata, github_repo_id")
+      .select("id, repository_name, repository_url, source, metadata, github_repo_id")
       .eq("user_id", userId)
       .eq("github_repo_id", repoId)
       .maybeSingle(),
@@ -323,7 +321,7 @@ async function resolveProject(userId: string, projectId: string): Promise<Resolv
 
   const name = (repo?.repo_name as string) ?? (evidence?.repository_name as string);
   const fullName = (repo?.full_name as string)
-    ?? (evidence?.repo_full_name as string)
+    ?? ((evidence?.metadata as Record<string, unknown> | null)?.full_name as string | undefined)
     ?? name;
 
   return {
@@ -341,7 +339,7 @@ async function resolveProject(userId: string, projectId: string): Promise<Resolv
 async function getEvidenceForUser(userId: string, evidenceId: string): Promise<EvidenceRow> {
   const { data, error } = await supabaseService.client
     .from("evidence_records")
-    .select("id, user_id, source, repository_name, repository_url, repo_full_name, github_repo_id, metadata")
+    .select("id, user_id, source, repository_name, repository_url, github_repo_id, metadata")
     .eq("id", evidenceId)
     .eq("user_id", userId)
     .maybeSingle();
@@ -717,7 +715,7 @@ function buildReviewInsertPayload(input: {
   project: ResolvedProject;
   skillName: string;
   skillId: string | null;
-  rating: number;
+  rating?: number;
   comment: string;
   recommendation?: string;
   origin: string;
@@ -749,7 +747,7 @@ function buildReviewInsertPayload(input: {
     project_name: input.project.name,
     evidence_label: input.evidenceLabel ?? input.project.evidenceLabel,
     evidence_url: input.evidenceUrl ?? input.project.url,
-    rating: input.rating,
+    rating: input.rating ?? null,
     comment: input.comment,
     recommendation: input.recommendation,
     review_date: reviewedAt,
@@ -757,7 +755,7 @@ function buildReviewInsertPayload(input: {
     review_type: input.reviewType,
     evidence_record_id: input.project.evidenceRecordId ?? null,
     skill_id: input.skillId,
-      context_status: input.contextStatus ?? CONTEXT_STATUS.PENDING,
+    context_status: input.contextStatus ?? CONTEXT_STATUS.PENDING,
     contributor_verification: input.contributorVerification ?? CONTRIBUTOR_VERIFICATION.PENDING,
     trust_weight: trustWeight,
     trust_weight_score: score,
@@ -820,7 +818,7 @@ export class PeerReviewService {
         .order("last_updated", { ascending: false, nullsFirst: false }),
       supabaseService.client
         .from("evidence_records")
-        .select("id, repository_name, repository_url, repo_full_name, github_repo_id, source, metadata")
+        .select("id, repository_name, repository_url, github_repo_id, source, metadata")
         .eq("user_id", userId)
         .in("source", ["GitHub", "LMS"])
         .order("last_updated", { ascending: false, nullsFirst: false }),
@@ -917,8 +915,7 @@ export class PeerReviewService {
       const projectId = repoId ? `gh-${repoId}` : `ev-${row.id}`;
       const skillLinks = skillLinksByEvidence.get(row.id as string) ?? [];
       const metadata = row.metadata as Record<string, unknown> | null;
-      const fullName = (row.repo_full_name as string | null)
-        ?? (metadata?.full_name as string | undefined)
+      const fullName = (metadata?.full_name as string | undefined)
         ?? (row.repository_name as string);
       projects.push({
         id: projectId,
@@ -1320,12 +1317,11 @@ export class PeerReviewService {
     }
     const review = result.review;
 
-    const skillId = (invite.skill_id as string) ?? null;
-    if (skillId) {
+    if (invite.skill_id) {
       try {
-        await walletService.syncCompetency(userId, skillId);
+        await walletService.syncCompetency(userId, invite.skill_id as string);
       } catch {
-        // Wallet persist is best-effort until the learner opens the wallet.
+        // The wallet evidence summary is best-effort until the learner opens the wallet.
       }
     }
 

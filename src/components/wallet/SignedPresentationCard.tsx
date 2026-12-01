@@ -85,10 +85,12 @@ export function SignedPresentationCard({ onBack }: { onBack: () => void }) {
     const reviewSources = [teacherFeedback > 0 && "Moodle", hasGithubReview && "GitHub"].filter(Boolean).join(" & ");
     return {
       id: credential.id,
+      competencyId: record?.competencyId,
       title,
       issuer: credential.issuer || "SIJIL",
       status: statusLabel(credential),
       issuedAt: credential.validFrom,
+      anchorStatus: credential.ledgerAnchorStatus ?? credential.anchorStatus,
       evidenceAvailability: assessEvidenceShareAvailability(record?.evidencePackage),
       recruiterEvidencePreview: evidence ? {
         github_evidence: repos.length
@@ -144,6 +146,7 @@ export function SignedPresentationCard({ onBack }: { onBack: () => void }) {
         evidenceModes: extra.evidenceModesByCredential[credential.id],
         shareAudience: extra.shareAudience,
         consentToAllRecruiters: extra.consentToAllRecruiters,
+        consentToRecruiterEvidenceDetails: extra.shareAudience === "all-recruiters" ? true : undefined,
         recipientUserId: extra.recipientUserId,
         credentialId: credential.id,
         ...(versionIds.length > 0 ? { competencyVersionIds: versionIds } : {}),
@@ -169,30 +172,23 @@ export function SignedPresentationCard({ onBack }: { onBack: () => void }) {
 
   const createPublicLink = async (input: {
     credentialId: string;
+    competencyId: string;
     selectedFields: string[];
-    evidenceModes: import("@/services/api/wallet.api").ShareEvidenceModes;
+    publicEvidence: import("@/services/api/wallet.api").PublicEvidenceCategory[];
     expiresInDays: number;
   }) => {
-    const rows = await getWalletCompetenciesApi();
-    if (!rows) {
-      throw new Error("The wallet service is unavailable. Start the SIJIL API and try again.");
-    }
     const credential = credentials.find((item) => item.id === input.credentialId);
     if (!credential) throw new Error("Select an issued credential.");
     const skill = credential.skill !== "—" ? credential.skill : credential.name;
-    const record = findUniqueWalletSkill(rows, skill);
-    if (!record) {
-      throw new Error(`${skill} is not available to share from the wallet yet.`);
-    }
     const request = walletShareRequest({
-      competencyId: record.competencyId,
+      competencyId: input.competencyId,
       selectedFields: input.selectedFields,
       expiresInDays: input.expiresInDays,
     });
     const created = await shareWalletCompetencyApi({
       ...request,
       selectedFields: request.selectedFields as WalletShareFieldId[],
-      evidenceModes: input.evidenceModes,
+      publicEvidence: input.publicEvidence,
       credentialId: credential.id,
     });
     try {

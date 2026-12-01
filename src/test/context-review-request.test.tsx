@@ -37,6 +37,7 @@ it("submits feedback through the public form without a SIJIL account", async () 
     feedback: "The Java contribution includes tests.", reviewerEmail: "fixture@example.com",
   }));
   expect(api.submit.mock.calls[0]?.[1]).not.toHaveProperty("recommendation");
+  expect(api.submit.mock.calls[0]?.[1]?.rating).toBeUndefined();
   expect(screen.queryByRole("button", { name: "Submit review" })).toBeNull();
 });
 

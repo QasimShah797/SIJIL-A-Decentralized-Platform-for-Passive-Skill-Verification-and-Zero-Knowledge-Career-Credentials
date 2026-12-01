@@ -49,7 +49,6 @@ type EvidenceRow = {
   source: string;
   repository_name: string;
   repository_url: string;
-  repo_full_name: string | null;
   github_repo_id: number | null;
   metadata: Record<string, unknown> | null;
 };
@@ -106,7 +105,7 @@ function computeDisplayStatus(
 async function getEvidenceForUser(userId: string, evidenceId: string): Promise<EvidenceRow> {
   const { data, error } = await supabaseService.client
     .from("evidence_records")
-    .select("id, user_id, source, repository_name, repository_url, repo_full_name, github_repo_id, metadata")
+    .select("id, user_id, source, repository_name, repository_url, github_repo_id, metadata")
     .eq("id", evidenceId)
     .eq("user_id", userId)
     .maybeSingle();
@@ -188,7 +187,7 @@ export class ReviewsService {
 
     const { data: records } = await supabaseService.client
       .from("evidence_records")
-      .select("id, user_id, source, repository_name, repository_url, repo_full_name, github_repo_id, metadata")
+      .select("id, user_id, source, repository_name, repository_url, github_repo_id, metadata")
       .eq("user_id", userId)
       .eq("source", "GitHub");
 
@@ -585,13 +584,16 @@ export class ReviewsService {
           project_name: evidence?.repository_name,
           evidence_label: `${evidence?.repository_name ?? "Evidence"} (${evidence?.source ?? "Context"})`,
           evidence_url: evidence?.repository_url,
-          rating: input.rating,
+          rating: input.rating ?? null,
           comment: input.feedback,
           recommendation: input.recommendation,
           review_type: "Context Pending Review",
           evidence_record_id: evidence?.id ?? request.evidence_record_id,
           skill_id: skill?.id ?? request.skill_id,
           review_request_id: request.id,
+          status: "completed",
+          reviewed_at: new Date().toISOString(),
+          verification_status: null,
           context_status: labels.contextStatus,
           contributor_verification: labels.contributorVerification,
           imported: false,

@@ -34,6 +34,7 @@ export const shareWalletCompetencySchema = z.object({
     "custom",
   ]),
   selectedFields: z.array(z.enum(WALLET_SHARE_FIELD_IDS)).min(1),
+  publicEvidence: z.array(z.enum(["github_evidence", "lms_evidence", "practical_task_result", "peer_reviews"])).max(4).optional(),
   /** Per-evidence disclosure mode for Share with Recruiter / Public Link. */
   evidenceModes: z.object({
     practical_task_result: evidenceShareModeSchema,
@@ -46,6 +47,7 @@ export const shareWalletCompetencySchema = z.object({
   recipientUserId: z.string().uuid().optional(),
   shareAudience: z.literal("all-recruiters").optional(),
   consentToAllRecruiters: z.boolean().optional(),
+  consentToRecruiterEvidenceDetails: z.boolean().optional(),
   competencyVersionIds: z.array(z.string().uuid()).max(20).optional(),
   credentialId: z.string().trim().min(1).max(512).optional(),
 }).superRefine((value, ctx) => {
