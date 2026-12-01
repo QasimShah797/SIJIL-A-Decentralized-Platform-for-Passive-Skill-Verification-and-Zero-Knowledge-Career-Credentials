@@ -9,7 +9,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { Mail, Copy, Link as LinkIcon, ExternalLink, MessageSquare } from "lucide-react";
+import { Mail, Copy, Link as LinkIcon, ExternalLink, MessageSquare, Users, ClipboardList, Plus, Clock, CircleCheck, CalendarDays, Github, GraduationCap, Folder, Code2, Star, UserRoundPlus } from "lucide-react";
 import {
   type PeerReview, type ProjectContributor,
   type ReviewInvitation,
@@ -19,16 +19,12 @@ import { isDeliverableContributorEmail } from "@/lib/contributor-email";
 import { deliveryToast } from "@/lib/invite-delivery";
 import { useDeclaredSkills } from "@/hooks/useLearnerData";
 import {
-  PeerReviewsHero,
   PeerReviewNextAction,
   PeerReviewsEmptySkills,
   PeerReviewsEmptyProjects,
   PeerReviewProjectToolbar,
-  ReviewFeedTabs,
   ReviewFeedToolbar,
-  PeerReviewFeed,
-  PeerReviewsFooter,
-  type ReviewFeedFilter,
+  peerReviewInitials,
 } from "@/components/peer-reviews/PeerReviewsPagePanels";
 import { PeerReviewContributorsBoard } from "@/components/peer-reviews/PeerReviewContributorsBoard";
 import {
@@ -70,6 +66,15 @@ type InviteReviewer = {
   role: ProjectContributor["role"];
 };
 
+function reviewPlatform(review: PeerReview) {
+  return review.source === "LMS" ? "Moodle" : review.source;
+}
+
+function reviewDate(value: string) {
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat("en-US", { dateStyle: "medium" }).format(date) : "";
+}
+
 function mergeUniqueReviews(
   ...groups: Array<Array<PeerReview | (PeerReview & Record<string, unknown>)>>
 ): PeerReview[] {
@@ -96,12 +101,12 @@ function mapWalletRecordsToReviews(records: WalletCompetencyRecordView[]): PeerR
       source: "LMS" as const,
       origin: "LMS Teacher" as const,
       skill: record.competencyName,
-      date: String(feedback.reviewed_at ?? feedback.synced_at ?? new Date().toISOString()),
+      date: String(feedback.reviewed_at ?? feedback.synced_at ?? ""),
       evidenceLabel: record.competencyName,
       imported: true,
       trustWeight: "Medium Trust" as const,
       contextStatus: "Context Verified" as const,
-      rating: 3 as const,
+      rating: null,
     })),
     ...(record.evidencePackage?.github?.reviews ?? []).map((review: Record<string, unknown>, index: number) => ({
       id: String(`github-wallet-${review.id ?? index}`),
@@ -111,30 +116,17 @@ function mapWalletRecordsToReviews(records: WalletCompetencyRecordView[]): PeerR
       source: "GitHub" as const,
       origin: "GitHub PR" as const,
       skill: record.competencyName,
-      date: String(review.comment_created_at ?? review.created_at ?? new Date().toISOString()),
+      date: String(review.comment_created_at ?? review.created_at ?? ""),
       projectName: review.repository_name != null ? String(review.repository_name) : undefined,
       evidenceLabel: String(review.repository_name ?? review.repo_name ?? record.competencyName),
       imported: true,
       trustWeight: "Medium Trust" as const,
       contextStatus: "Context Verified" as const,
-      rating: 3 as const,
+      rating: null,
     })),
   ]);
 }
 
-type PeerReviewPageCache = {
-  userId: string;
-  at: number;
-  projects: PeerReviewProject[];
-  reviews: PeerReview[];
-  legacyInvitations: ReviewInvitation[];
-  contextRequests: ContextReviewRequestDisplay[];
-  apiStats: PeerReviewStatsApi | null;
-  learnerGithub: string | null;
-};
-
-const PAGE_CACHE_TTL_MS = 60_000;
-let peerReviewPageCache: PeerReviewPageCache | null = null;
 /** Contributor GitHub login only — never the repo owner / learner login. */
 function contributorToInviteReviewer(
   contributor: ProjectContributor,
@@ -173,6 +165,11 @@ function inviteDeliveryToast(
 }
 
 export default function PeerReviewsPage() {
+  const { user } = useAuth();
+  return user ? <LearnerPeerReviews key={user.id} /> : null;
+}
+
+function LearnerPeerReviews() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const { skills: declaredSkills, loading: skillsLoading } = useDeclaredSkills();
@@ -194,9 +191,21 @@ export default function PeerReviewsPage() {
   );
 
   const [selectedProjectId, setSelectedProjectId] = useState<string>("");
-  const selectedProject = projects.find((p) => p.id === selectedProjectId);
+  const [contributorLookup, setContributorLookup] = useState<{
+    projectId: string;
+    contributors: ProjectContributor[] | null;
+  } | null>(null);
+  const selectedProject = useMemo(() => {
+    const project = projects.find((p) => p.id === selectedProjectId);
+    if (project?.source !== "GitHub" || !isApiEnabled()) return project;
+    return {
+      ...project,
+      contributors: contributorLookup?.projectId === project.id ? contributorLookup.contributors ?? [] : [],
+    };
+  }, [contributorLookup, projects, selectedProjectId]);
   const [skillForProject, setSkillForProject] = useState<string>("");
-  const [reviewFilter, setReviewFilter] = useState<ReviewFeedFilter>("all");
+  const [view, setView] = useState<"reviews" | "requests">("reviews");
+  const [sourceFilter, setSourceFilter] = useState("All");
   const [reviewSearch, setReviewSearch] = useState("");
   const [reviewSort, setReviewSort] = useState<ReviewSort>("newest");
   const [contributorFilter, setContributorFilter] = useState<ContributorViewFilter>("all");
@@ -223,7 +232,9 @@ export default function PeerReviewsPage() {
     setLegacyInvitations(data.legacyInvitations);
     setContextRequests(data.contextRequests);
     if (stats) setApiStats(stats);
-    setSelectedProjectId((current) => current || data.projects[0]?.id || "");
+    setSelectedProjectId((current) =>
+      data.projects.some((project) => project.id === current) ? current : data.projects[0]?.id ?? "",
+    );
     setSkillForProject((current) =>
       current || data.projects[0]?.linkedSkills[0] || firstDeclaredSkillName || "",
     );
@@ -235,24 +246,7 @@ export default function PeerReviewsPage() {
     const gen = ++loadGenRef.current;
     const userId = user.id;
 
-    const cached = peerReviewPageCache;
-    const cacheHit = cached
-      && cached.userId === userId
-      && Date.now() - cached.at < PAGE_CACHE_TTL_MS;
-
-    if (cacheHit) {
-      applyPageData(
-        {
-          projects: cached.projects,
-          reviews: cached.reviews,
-          legacyInvitations: cached.legacyInvitations,
-          contextRequests: cached.contextRequests,
-        },
-        cached.apiStats,
-      );
-      setLearnerGithub(cached.learnerGithub);
-      setLoading(false);
-    } else if (!opts?.silent) {
+    if (!opts?.silent) {
       setLoading(true);
       setLoadError("");
     }
@@ -273,21 +267,11 @@ export default function PeerReviewsPage() {
       ]);
       if (gen !== loadGenRef.current) return;
 
-      const merged = applyPageData(data, stats, walletReviewsRef.current);
+      applyPageData(data, stats, walletReviewsRef.current);
       setLearnerGithub(githubConn);
       setLoadError("");
       setLoading(false);
 
-      peerReviewPageCache = {
-        userId,
-        at: Date.now(),
-        projects: data.projects,
-        reviews: merged,
-        legacyInvitations: data.legacyInvitations,
-        contextRequests: data.contextRequests,
-        apiStats: stats,
-        learnerGithub: githubConn,
-      };
 
       if (!opts?.skipGithub) {
         void fetchWalletCompetencyRecords(userId)
@@ -296,13 +280,7 @@ export default function PeerReviewsPage() {
             const walletReviews = mapWalletRecordsToReviews(evidenceReviews);
             walletReviewsRef.current = walletReviews;
             if (!walletReviews.length) return;
-            setReviews((prev) => {
-              const next = mergeUniqueReviews(prev, walletReviews);
-              if (peerReviewPageCache?.userId === userId) {
-                peerReviewPageCache = { ...peerReviewPageCache, reviews: next, at: Date.now() };
-              }
-              return next;
-            });
+            setReviews((prev) => mergeUniqueReviews(prev, walletReviews));
           })
           .catch(() => undefined);
       }
@@ -331,40 +309,26 @@ export default function PeerReviewsPage() {
     }
   }, [selectedProject, skillForProject, declaredSkills]);
 
-  const enrichedProjectIds = useRef(new Set<string>());
-
   useEffect(() => {
     if (!selectedProjectId || !isApiEnabled()) return;
-    if (enrichedProjectIds.current.has(selectedProjectId)) return;
-    const current = projects.find((project) => project.id === selectedProjectId);
-    const needsEmail = !current?.contributors.length
-      || current.contributors.some((contributor) => !contributor.email?.trim());
-    if (!needsEmail) {
-      enrichedProjectIds.current.add(selectedProjectId);
-      return;
-    }
-    enrichedProjectIds.current.add(selectedProjectId);
+    let cancelled = false;
+    setContributorLookup(null);
     getPeerReviewContributorsApi(selectedProjectId)
       .then((contributors) => {
-        if (!contributors?.length) return;
-        setProjects((prev) => prev.map((p) => (
-          p.id === selectedProjectId
-            ? {
-              ...p,
-              contributors: contributors.map((c) => ({
-                id: c.id,
-                name: c.name,
-                handle: c.handle,
-                email: c.email,
-                role: c.role as ProjectContributor["role"],
-                avatarUrl: c.avatarUrl,
-              })),
-            }
-            : p
-        )));
+        if (cancelled) return;
+        setContributorLookup({
+          projectId: selectedProjectId,
+          contributors: contributors?.map((contributor) => ({
+            ...contributor,
+            role: contributor.role as ProjectContributor["role"],
+          })) ?? null,
+        });
       })
-      .catch(() => undefined);
-  }, [selectedProjectId, projects]);
+      .catch(() => {
+        if (!cancelled) setContributorLookup({ projectId: selectedProjectId, contributors: null });
+      });
+    return () => { cancelled = true; };
+  }, [selectedProjectId]);
 
   const contributorRows = useMemo(
     () => (selectedProject
@@ -386,23 +350,26 @@ export default function PeerReviewsPage() {
   const [focusedReviewId, setFocusedReviewId] = useState<string | null>(null);
 
   const skillScopedReviews = useMemo(() => {
-    if (!skillForProject) return [];
+    // Moodle feedback belongs to the learner's courses, independently of the selected GitHub project.
+    const moodle = reviews.filter((review) => review.source === "LMS");
+    if (!skillForProject) return moodle;
     const selectedSkill = declaredSkills.find(
       (skill) => normalizeSkillName(skill.name) === normalizeSkillName(skillForProject),
     );
     if (selectedSkill) {
-      return filterReviewsForDeclaredSkills(reviews, [selectedSkill]);
+      return mergeUniqueReviews(filterReviewsForDeclaredSkills(reviews, [selectedSkill]), moodle);
     }
     const target = normalizeSkillName(skillForProject);
-    return reviews.filter((review) => normalizeSkillName(review.skill) === target);
+    return reviews.filter((review) => review.source === "LMS" || normalizeSkillName(review.skill) === target);
   }, [declaredSkills, reviews, skillForProject]);
 
   const visibleReviews = useMemo(
-    () => filterReviews(skillScopedReviews, reviewFilter, "all", reviewSearch, reviewSort),
-    [skillScopedReviews, reviewFilter, reviewSearch, reviewSort],
+    () => filterReviews(skillScopedReviews, "all", "all", reviewSearch, reviewSort),
+    [skillScopedReviews, reviewSearch, reviewSort],
   );
 
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [manualEmail, setManualEmail] = useState("");
   const [inviteResend, setInviteResend] = useState(false);
   const [inviteResendId, setInviteResendId] = useState<string | null>(null);
   const [inviteResendSource, setInviteResendSource] = useState<"peer" | "request" | "legacy">("peer");
@@ -419,6 +386,7 @@ export default function PeerReviewsPage() {
   );
 
   const openInvite = (c: ProjectContributor) => {
+    setManualEmail("");
     setInviteResend(false);
     setInviteResendId(null);
     setInviteResendSource("peer");
@@ -436,6 +404,7 @@ export default function PeerReviewsPage() {
         && i.status !== "Completed",
     );
     setInviteResend(true);
+    setManualEmail(pendingInvite?.contributorEmail ?? "");
     setInviteResendId(pendingInvite?.id ?? null);
     setInviteResendSource(pendingInvite?.recordSource ?? "peer");
     setInviteContrib(c);
@@ -468,7 +437,7 @@ export default function PeerReviewsPage() {
     email: string,
     skillName: string,
     skillId: string | null,
-    result: { inviteId: string; token: string; status: string },
+    result: { inviteId: string; token: string; status: string; emailDeliveryStatus?: string },
   ) => {
     if (!selectedProject || !result.inviteId) return;
     const alreadyListed = contextRequests.some((item) =>
@@ -497,6 +466,7 @@ export default function PeerReviewsPage() {
       skill: skillName,
       skillId,
       status: "Sent",
+      emailDeliveryStatus: result.emailDeliveryStatus,
       sentAt: new Date().toISOString(),
       recordSource: "peer",
     };
@@ -628,11 +598,11 @@ export default function PeerReviewsPage() {
     if (!inviteContrib) return;
     const storedEmail = isDeliverableContributorEmail(inviteContrib.email)
       ? inviteContrib.email!.trim().toLowerCase()
-      : "";
-    if (!inviteResend && !storedEmail) {
+      : manualEmail.trim().toLowerCase();
+    if (!inviteResend && !isDeliverableContributorEmail(storedEmail)) {
       toast({
         title: "Email unavailable",
-        description: "GitHub has not published a profile email for this contributor. No invitation was created.",
+        description: "Enter a valid contact email for this contributor.",
       });
       return;
     }
@@ -852,11 +822,68 @@ export default function PeerReviewsPage() {
     : declaredSkills.map((skill) => skill.name);
 
   const scrollToReview = (reviewId: string) => {
+    setView("reviews");
+    setSourceFilter("All");
     setFocusedReviewId(reviewId);
     window.setTimeout(() => {
       document.getElementById(`review-${reviewId}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
     }, 50);
   };
+
+  const selectedInvitations = invitations.filter((invite) => !selectedProjectId || (
+    invite.projectId === selectedProjectId && (!skillForProject || normalizeSkillName(invite.skill) === normalizeSkillName(skillForProject))
+  ));
+  const pendingInvitations = invitations.filter((invite) => invite.status === "Sent"
+    && (!invite.expiresAt || Date.parse(invite.expiresAt) > Date.now())
+    && (!invite.emailDeliveryStatus || invite.emailDeliveryStatus === "sent"));
+  const requestRows = selectedInvitations.map((invitation) => ({
+    id: invitation.id,
+    name: invitation.contributorName,
+    role: invitation.contributorRole,
+    projectName: invitation.projectName,
+    skill: invitation.skill,
+    due: invitation.expiresAt,
+    avatarUrl: projects.find((project) => project.id === invitation.projectId)?.contributors.find((contributor) => contributor.id === invitation.contributorId)?.avatarUrl,
+    complete: invitation.status === "Completed",
+    statusLabel: invitation.status === "Completed" ? "Reviewed"
+      : invitation.status === "Expired" || (invitation.expiresAt && Date.parse(invitation.expiresAt) <= Date.now()) ? "Expired"
+      : pendingInvitations.includes(invitation) ? "Awaiting Review" : "Email not sent",
+    sending: false,
+    actionLabel: "Resend",
+    action: invitation.status === "Completed" ? undefined : () => void resendInvitationFromList(invitation).catch(() => {
+      toast({ title: "Could not resend the invitation", variant: "destructive" });
+    }),
+  }));
+  if (selectedProject) {
+    const project = selectedProject;
+    const projectReviews = reviews.filter((review) => normalizeSkillName(review.skill) === normalizeSkillName(skillForProject));
+    for (const row of buildContributorRows(project, projectReviews, contextRequests.filter((invite) => !skillForProject || normalizeSkillName(invite.skill) === normalizeSkillName(skillForProject)), selectedInvitations)) {
+      if (!row.contributor.handle || row.contributor.handle.trim().toLowerCase().replace(/^@/, "") === learnerGithub?.trim().toLowerCase().replace(/^@/, "")) continue;
+      const reviewed = row.status === "Review Received" || row.status === "Imported Review Found";
+      if (selectedInvitations.some((invite) => invite.contributorId === row.contributor.id)
+        || (!reviewed && row.status !== "Review Pending")) continue;
+      requestRows.push({
+        id: `${project.id}:${row.contributor.id}`,
+        name: row.contributor.handle || row.contributor.name,
+        role: row.contributor.role,
+        avatarUrl: row.contributor.avatarUrl,
+        projectName: project.name,
+        skill: skillForProject,
+        due: undefined,
+        complete: false,
+        statusLabel: reviewed ? "Reviewed" : "",
+        sending: sendingInviteId === row.contributor.id,
+        actionLabel: "Invite",
+        action: reviewed ? undefined : () => {
+          if (project.id === selectedProjectId && isDeliverableContributorEmail(row.contributor.email)) {
+            void quickSendInvite(row.contributor);
+            return;
+          }
+          openInvite(row.contributor);
+        },
+      });
+    }
+  }
 
   return (
     <LearnerWorkspaceShell variant="dashboard">
@@ -877,149 +904,192 @@ export default function PeerReviewsPage() {
         </div>
       ) : declaredSkills.length === 0 ? (
         <PeerReviewsEmptySkills onGoProfile={() => navigate("/learner/my-profile")} />
-      ) : projects.length === 0 && reviews.length === 0 ? (
+      ) : projects.length === 0 && reviews.length === 0 && invitations.length === 0 ? (
         <PeerReviewsEmptyProjects onGoIntegrations={() => navigate("/learner/integrations")} />
       ) : (
         <>
-          <PeerReviewsHero
-            onImport={() => void importExisting()}
-            importDisabled={!selectedProject || loading}
-            syncing={githubSyncing}
-          />
-          <PeerReviewNextAction
-            action={insightAction}
-            busy={bulkBusy}
-            onInviteRemaining={() => void inviteRemaining()}
-            onResendStale={() => void resendStale()}
-            onImport={() => void importExisting()}
-          />
-          {projects.length === 0 ? (
-            <div className="mb-6 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#e2e8f0] bg-white px-4 py-3">
-                <p className="text-sm text-[#64748b]">
-                  Link a GitHub repository to request contributor reviews for a project.
-                </p>
-                <Button
-                  className="rounded-xl bg-[#023E8A] hover:bg-[#012A5C]"
-                  onClick={() => navigate("/learner/integrations")}
-                >
-                  Open integrations
-                </Button>
+          <section className="pr-screen">
+            <header className="pr-heading">
+              <span>{view === "reviews" ? <Users /> : <Mail />}</span>
+              <div>
+                <h1>{view === "reviews" ? "Peer Reviews" : "Review Requests"}</h1>
+                <p>{view === "reviews" ? "Feedback from project collaborators and reviewers for your linked projects and competencies." : "Review invitations from project collaborators to provide feedback on their work."}</p>
               </div>
-              {skillOptions.length > 0 && (
-                <div className="rounded-xl border border-[#e2e8f0] bg-white px-4 py-3">
-                  <Label className="text-[11px] font-semibold uppercase tracking-wide text-[#64748b]">
-                    Skill
-                  </Label>
-                  <Select
-                    value={skillOptions.includes(skillForProject) ? skillForProject : undefined}
-                    onValueChange={setSkillForProject}
-                  >
-                    <SelectTrigger className="mt-1.5 max-w-sm rounded-xl border-[#e2e8f0]">
-                      <SelectValue placeholder="Select a skill" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {skillOptions.filter(Boolean).map((name) => (
-                        <SelectItem key={name} value={name}>{name}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              )}
+            </header>
+            <div className="pr-navigation">
+              <div className="pr-tabs" aria-label="Peer review views">
+                <button type="button" aria-pressed={view === "reviews"} onClick={() => setView("reviews")}><ClipboardList /> My Reviews ({skillScopedReviews.length})</button>
+                <button type="button" aria-pressed={view === "requests"} onClick={() => setView("requests")}><Mail /> Review Requests ({invitations.length})</button>
+              </div>
+              {view === "reviews" && projects.length > 0 && <button type="button" className="pr-primary" onClick={() => setView("requests")}><Plus /> Invite Reviewer</button>}
             </div>
-          ) : (
-            <PeerReviewProjectToolbar
-              projects={projects}
-              selectedProjectId={selectedProjectId}
-              onSelectProject={(id) => {
-                setSelectedProjectId(id);
-                const next = projects.find((project) => project.id === id);
-                if (next) setSkillForProject(next.linkedSkills[0] ?? skillForProject);
-              }}
-              skillValue={skillForProject}
-              onSkillChange={setSkillForProject}
-              skillOptions={skillOptions}
-              selectedProject={selectedProject}
-            />
-          )}
-
-          <div className="space-y-6">
-            {projects.length > 0 && (
-            <PeerReviewContributorsBoard
-              rows={contributorRows}
-              selectedIds={selectedContributorIds}
-              onToggleSelect={(id) => setSelectedContributorIds((current) => (
-                current.includes(id) ? current.filter((item) => item !== id) : [...current, id]
-              ))}
-              onRequestSelected={() => void requestSelectedFeedback()}
-              visibleRows={visibleContributorRows}
-              coverage={coverage}
-              filter={contributorFilter}
-              onFilter={setContributorFilter}
-              learnerGithub={learnerGithub}
-              sendingId={sendingInviteId}
-              onViewReview={scrollToReview}
-              onResend={openResendInvite}
-              onInvite={(contributor) => {
-                if (isDeliverableContributorEmail(contributor.email)) {
-                  void quickSendInvite(contributor);
-                  return;
-                }
-                openInvite(contributor);
-              }}
-            />
-            )}
-
-            <PeerReviewFeed
-              reviews={visibleReviews}
-              focusId={focusedReviewId}
-              emptyTitle={skillScopedReviews.length === 0
-                ? (skillForProject ? `No reviews for ${skillForProject}` : "No reviews yet")
-                : "No matches"}
-              emptyDescription={skillScopedReviews.length === 0
-                ? (skillForProject
-                  ? "Invite a contributor or import from GitHub for this skill."
-                  : "Select a skill to see related reviews.")
-                : "Try a different search or filter."}
-              header={(
-                <div className="flex flex-col gap-3 border-b border-[#e2e8f0] px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-                  <h2 className="flex items-center gap-3 text-base font-semibold text-sijil-blue">
-                    <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[hsl(var(--sijil-blue)/0.08)] text-sijil-blue">
-                      <MessageSquare className="h-4 w-4" />
-                    </span>
-                    Reviews
-                    {skillForProject ? (
-                      <span className="rounded-full bg-[#e8eef7] px-2.5 py-0.5 text-xs font-semibold text-[#023E8A]">
-                        {skillForProject}
-                      </span>
-                    ) : null}
-                    <span className="rounded-full bg-[#e8eef7] px-2.5 py-0.5 text-xs font-semibold tabular-nums">{visibleReviews.length}</span>
-                  </h2>
-                  <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:items-center sm:justify-end">
-                    <ReviewFeedToolbar
-                      search={reviewSearch}
-                      onSearch={setReviewSearch}
-                      sort={reviewSort}
-                      onSort={setReviewSort}
-                    />
-                    <ReviewFeedTabs
-                      value={reviewFilter}
-                      onChange={setReviewFilter}
-                      counts={{
-                        all: skillScopedReviews.length,
-                        imported: skillScopedReviews.filter((review) => review.imported).length,
-                        sijil: skillScopedReviews.filter((review) => !review.imported).length,
-                      }}
-                    />
+            <div className="pr-metrics">
+              <div className="pr-metric pr-metric-blue"><span>{view === "reviews" ? <MessageSquare /> : <Mail />}</span><div><strong>{view === "reviews" ? skillScopedReviews.length : invitations.length}</strong>{view === "reviews" ? "Reviews Received" : "Review Requests"}</div></div>
+              <div className="pr-metric pr-metric-amber"><span><Clock /></span><div><strong>{pendingInvitations.length}</strong>{view === "reviews" ? "Pending Review" : "Pending"}</div></div>
+              {view === "requests" && <div className="pr-metric pr-metric-green"><span><CircleCheck /></span><div><strong>{invitations.filter((invite) => invite.status === "Completed").length}</strong>Completed</div></div>}
+            </div>
+            {view === "reviews" ? (
+              <section className="pr-feed">
+                {!selectedProject && skillForProject && <span className="pr-source-badge">{skillForProject}</span>}
+                <div className="pr-filters">
+                  <div className="pr-sources" aria-label="Review source">
+                    {["All", "Moodle", "GitHub", ...skillScopedReviews.filter((review) => !["LMS", "GitHub"].includes(review.source)).map((review) => review.source)].filter((source, index, sources) => sources.indexOf(source) === index).map((source) => (
+                      <button type="button" key={source} aria-pressed={sourceFilter === source} onClick={() => setSourceFilter(source)}>
+                        {source === "Moodle" ? <GraduationCap /> : source === "GitHub" ? <Github /> : null}
+                        {source} ({skillScopedReviews.filter((review) => source === "All" || reviewPlatform(review) === source).length})
+                      </button>
+                    ))}
                   </div>
+                  <select aria-label="Sort reviews" value={reviewSort} onChange={(event) => setReviewSort(event.target.value as ReviewSort)}>
+                    <option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="trust">Highest trust</option>
+                  </select>
                 </div>
-              )}
-            />
-          </div>
+                <div className="pr-list">
+                  {visibleReviews.filter((review) => sourceFilter === "All" || reviewPlatform(review) === sourceFilter).map((review) => {
+                    const platform = reviewPlatform(review);
+                    const moodle = platform === "Moodle";
+                    const rating = review.rating;
+                    return (
+                      <article key={review.id} id={`review-${review.id}`} className={`pr-entry ${moodle ? "pr-entry-moodle" : ""} ${focusedReviewId === review.id ? "pr-entry-focused" : ""}`}>
+                        <div className="pr-entry-top">
+                          <span className="pr-avatar">{platform === "GitHub" ? <Github /> : peerReviewInitials(review.reviewerName)}</span>
+                          <div className="pr-person"><div><strong>{review.reviewerName}</strong><span className="pr-source-badge">{moodle ? <GraduationCap /> : platform === "GitHub" ? <Github /> : null}{platform} Review</span></div><span>{moodle && review.reviewerRole === "Teacher" ? "Grader / Instructor" : review.reviewerRole}</span></div>
+                          {reviewDate(review.date) && <time dateTime={review.date}><CalendarDays /> {reviewDate(review.date)}</time>}
+                        </div>
+                        {typeof rating === "number" && rating >= 1 && rating <= 5 && (
+                          <div className="pr-rating" aria-label={`${rating} out of 5`}>
+                            <span aria-hidden="true">{Array.from({ length: 5 }, (_, index) => <Star key={index} fill={index < rating ? "currentColor" : "none"} />)}</span>
+                            <strong>{rating.toFixed(1)}{rating === 5 ? " (Excellent)" : ""}</strong>
+                          </div>
+                        )}
+                        {(review.skill || review.projectName || review.evidenceLabel) && <p className="mt-2 text-sm">{[review.skill, review.projectName || review.evidenceLabel].filter((value, index, labels) => value && labels.indexOf(value) === index).join(" ? ")}</p>}
+                        {review.comment && <p className="pr-comment">{review.comment}</p>}
+                      </article>
+                    );
+                  })}
+                  {!visibleReviews.some((review) => sourceFilter === "All" || reviewPlatform(review) === sourceFilter) && <p className="pr-empty">No reviews match this view.</p>}
+                </div>
+              </section>
+            ) : (
+              <>
+              {selectedProject && <PeerReviewProjectToolbar projects={projects} selectedProjectId={selectedProjectId} onSelectProject={(id) => { setSelectedProjectId(id); setSkillForProject(projects.find((project) => project.id === id)?.linkedSkills[0] ?? firstDeclaredSkillName); }} skillValue={skillForProject} onSkillChange={setSkillForProject} skillOptions={skillOptions} selectedProject={selectedProject} />}
+              <div className="pr-list pr-request-list">
+                {requestRows.map((row) => (
+                  <article className="pr-request" key={row.id}>
+                    <div className="pr-entry-top">
+                      <span className="pr-avatar">{row.avatarUrl ? <img src={row.avatarUrl} alt="" className="h-full w-full rounded-full object-cover" referrerPolicy="no-referrer" /> : peerReviewInitials(row.name)}</span>
+                      <div className="pr-person"><strong>{row.name}</strong><span>{row.role}</span></div>
+                    </div>
+                    <div className="pr-request-project"><Folder /> <strong>{row.projectName}</strong>{row.skill && <span className="pr-source-badge"><Code2 /> {row.skill}</span>}</div>
+                    {row.due && reviewDate(row.due) ? <time dateTime={row.due}><CalendarDays /> Due: {reviewDate(row.due)}</time> : <span />}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {row.statusLabel && <span className="pr-source-badge">{row.statusLabel}</span>}
+                      {row.action && <button type="button" className="pr-primary" disabled={row.sending} onClick={row.action}><UserRoundPlus /> {row.sending ? "Sending..." : row.actionLabel}</button>}
+                    </div>
+                  </article>
+                ))}
+                {!requestRows.length && <p className="pr-empty">{
+                  selectedProject?.source === "GitHub" && isApiEnabled() && !contributorLookup
+                    ? "Loading project collaborators…"
+                    : contributorLookup?.projectId === selectedProjectId && contributorLookup.contributors === null
+                      ? "Could not load project collaborators."
+                      : "No review requests yet."
+                }</p>}
+              </div>
+              </>
+            )}
+            {projects.length === 0 && (
+              <div className="pr-empty flex flex-wrap items-center justify-between gap-3">
+                <p>Link a GitHub repository to request contributor reviews for a project.</p>
+                <Button variant="outline" onClick={() => navigate("/learner/integrations")}>Open integrations</Button>
+              </div>
+            )}
+            <details className="pr-controls">
+              <summary>Review tools</summary>
+              <div className="mt-3">
+                <div className="mb-3 flex flex-wrap items-center gap-3">
+                  {selectedProject && <Button variant="outline" disabled={githubSyncing} onClick={() => void importExisting()}>{githubSyncing ? "Importing..." : "Import GitHub reviews"}</Button>}
+                  <ReviewFeedToolbar search={reviewSearch} onSearch={(value) => { setReviewSearch(value); setView("reviews"); }} sort={reviewSort} onSort={setReviewSort} />
+                </div>
+                <PeerReviewNextAction
+                  action={insightAction}
+                  busy={bulkBusy}
+                  onInviteRemaining={() => void inviteRemaining()}
+                  onResendStale={() => void resendStale()}
+                  onImport={() => void importExisting()}
+                />
+                {projects.length === 0 ? (
+                  <div className="mb-6 space-y-3">
+                    {skillOptions.length > 0 && (
+                      <div className="rounded-xl border border-[#e2e8f0] bg-white px-4 py-3">
+                        <Label className="text-[11px] font-semibold uppercase tracking-wide text-[#64748b]">
+                          Skill
+                        </Label>
+                        <Select
+                          value={skillOptions.includes(skillForProject) ? skillForProject : undefined}
+                          onValueChange={setSkillForProject}
+                        >
+                          <SelectTrigger className="mt-1.5 max-w-sm rounded-xl border-[#e2e8f0]">
+                            <SelectValue placeholder="Select a skill" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {skillOptions.filter(Boolean).map((name) => (
+                              <SelectItem key={name} value={name}>{name}</SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <PeerReviewProjectToolbar
+                    projects={projects}
+                    selectedProjectId={selectedProjectId}
+                    onSelectProject={(id) => {
+                      setSelectedProjectId(id);
+                      const next = projects.find((project) => project.id === id);
+                      if (next) setSkillForProject(next.linkedSkills[0] ?? skillForProject);
+                    }}
+                    skillValue={skillForProject}
+                    onSkillChange={setSkillForProject}
+                    skillOptions={skillOptions}
+                    selectedProject={selectedProject}
+                  />
+                )}
+
+                <div className="space-y-6">
+                  {projects.length > 0 && (
+                  <PeerReviewContributorsBoard
+                    rows={contributorRows}
+                    selectedIds={selectedContributorIds}
+                    onToggleSelect={(id) => setSelectedContributorIds((current) => (
+                      current.includes(id) ? current.filter((item) => item !== id) : [...current, id]
+                    ))}
+                    onRequestSelected={() => void requestSelectedFeedback()}
+                    visibleRows={visibleContributorRows}
+                    coverage={coverage}
+                    filter={contributorFilter}
+                    onFilter={setContributorFilter}
+                    learnerGithub={learnerGithub}
+                    sendingId={sendingInviteId}
+                    onViewReview={scrollToReview}
+                    onResend={openResendInvite}
+                    onInvite={(contributor) => {
+                      if (isDeliverableContributorEmail(contributor.email)) {
+                        void quickSendInvite(contributor);
+                        return;
+                      }
+                      openInvite(contributor);
+                    }}
+                  />
+                  )}
+
+                </div>
+              </div>
+            </details>
+          </section>
         </>
       )}
-
-      <PeerReviewsFooter />
 
       <Dialog open={inviteOpen} onOpenChange={setInviteOpen}>
         <DialogContent className="pr-invite-dialog gap-0 p-0 sm:rounded-2xl">
@@ -1062,12 +1132,14 @@ export default function PeerReviewsPage() {
                     readOnly
                   />
                 ) : (
-                  <p className="mt-1 text-xs font-medium text-[#CA8A04]">Email unavailable</p>
+                  <Input aria-label="Contributor contact email" type="email" value={manualEmail}
+                    onChange={(event) => setManualEmail(event.target.value)}
+                    readOnly={inviteResend} className="mt-1.5 rounded-xl" />
                 )}
                 <p className="mt-1 text-xs text-[#94a3b8]">
                   {isDeliverableContributorEmail(inviteContrib.email)
                     ? "This address comes from the public GitHub profile and cannot be changed."
-                    : "GitHub has not published a profile email. Request Feedback stays off, and no invitation is created."}
+                    : "Use the contributor’s contact email when their GitHub profile does not publish one."}
                 </p>
               </div>
               <div>
@@ -1111,7 +1183,7 @@ export default function PeerReviewsPage() {
                 disabled={
                   Boolean(sendingInviteId)
                   || !inviteContrib
-                  || !isDeliverableContributorEmail(inviteContrib.email)
+                  || (!inviteResend && !isDeliverableContributorEmail(inviteContrib.email || manualEmail))
                 }
               >
                 <Mail className="mr-1.5 h-4 w-4" />

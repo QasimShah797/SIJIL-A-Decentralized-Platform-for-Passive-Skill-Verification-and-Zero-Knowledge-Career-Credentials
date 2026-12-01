@@ -8,7 +8,6 @@ import { fetchLinkedProjectEvidence } from "@/lib/db/github-evidence";
 import type { ProjectEvidenceApiView } from "@/lib/db/github-evidence";
 import { fetchPeerReviews, fetchInvitations } from "@/lib/db/peer-reviews";
 import { fetchDeclaredSkills } from "@/lib/db/skills";
-import { cleanupOrphanedLearnerReviewData } from "@/lib/db/skill-cleanup";
 import {
   filterInvitationsForDeclaredSkills,
   filterProjectsForDeclaredSkills,
@@ -49,6 +48,8 @@ export type ContextReviewRequestDisplay = {
   skillId: string | null;
   status: "Sent" | "Completed" | "Expired";
   sentAt: string;
+  expiresAt?: string;
+  emailDeliveryStatus?: string;
   completedReviewId?: string;
   recordSource: InvitationRecordSource;
 };
@@ -90,51 +91,19 @@ function reviewMatchesContributor(
     return false;
   }
 
-  const nameMatch =
-    reviewAuthor.includes(contributorName)
-    || contributorName.includes(reviewAuthor);
+  const nameMatch = reviewAuthor.trim().replace(/^@/, "") === contributorName.trim()
+    || reviewAuthor.trim() === contributor.name.trim().toLowerCase();
 
-  const projectName = String(project?.name ?? "").toLowerCase();
-  const evidenceLabel = String(review?.evidenceLabel ?? "").toLowerCase();
-  const repositoryName = String(review?.repository_name ?? "").toLowerCase();
-  const reviewProjectId = review?.projectId;
-  const reviewProjectName = review?.projectName;
+  return nameMatch && reviewMatchesProject(review, project);
+}
 
-  const hasProjectContext = Boolean(
-    reviewProjectId || reviewProjectName || evidenceLabel || repositoryName,
-  );
-
-  if (!hasProjectContext) {
-    return false;
-  }
-
-  const projectMatch =
-    (reviewProjectId != null && reviewProjectId === project.id)
-    || (reviewProjectName != null && reviewProjectName === project.name)
-    || (evidenceLabel && projectName && evidenceLabel.includes(projectName))
-    || (repositoryName && projectName && (
-      repositoryName.includes(projectName) || projectName.includes(repositoryName)
-    ));
-
-  return nameMatch && projectMatch;
+function reviewMatchesProject(review: PeerReview, project: PeerReviewProject): boolean {
+  return review.projectId === project.id
+    || Boolean(project.evidenceRecordId && review.projectId === `ev-${project.evidenceRecordId}`);
 }
 
 function reviewsForProject(project: PeerReviewProject, reviews: PeerReview[]): PeerReview[] {
-  if (!Array.isArray(reviews)) return [];
-
-  const projectName = String(project?.name ?? "").toLowerCase();
-  return reviews.filter((r) => {
-    const evidenceLabel = String(r?.evidenceLabel ?? "").toLowerCase();
-    const repositoryName = String(
-      (r as PeerReview & Record<string, unknown>)?.repository_name ?? "",
-    ).toLowerCase();
-    return (r.projectId != null && r.projectId === project.id)
-      || (r.projectName != null && r.projectName === project.name)
-      || (evidenceLabel && projectName && evidenceLabel.includes(projectName))
-      || (repositoryName && projectName && (
-        repositoryName.includes(projectName) || projectName.includes(repositoryName)
-      ));
-  });
+  return Array.isArray(reviews) ? reviews.filter((review) => reviewMatchesProject(review, project)) : [];
 }
 
 export function buildContributorRows(
@@ -152,7 +121,7 @@ export function buildContributorRows(
     const review = safeReviews.find((r) => reviewMatchesContributor(r, project, c));
     const ctxRequest = safeRequests.find(
       (r) => r.projectId === project.id
-        && (r.contributorName === c.name || r.contributorName === c.handle),
+        && (r.contributorId === c.id || r.contributorName === c.name || r.contributorName === c.handle),
     );
     const legacyInv = safeInvitations.find(
       (i) => i.projectId === project.id && i.contributorId === c.id,
@@ -238,6 +207,7 @@ function mapReviewRequestRow(row: Record<string, unknown>): ContextReviewRequest
     skillId: (row.skill_id as string) ?? null,
     status,
     sentAt: row.created_at as string,
+    expiresAt: typeof row.expires_at === "string" ? row.expires_at : undefined,
     completedReviewId: (row.completed_review_id as string) ?? undefined,
     recordSource: "request",
   };
@@ -414,6 +384,8 @@ export function contextRequestToInvitation(req: ContextReviewRequestDisplay): Re
     skill: req.skill,
     status: req.status,
     sentAt: req.sentAt,
+    expiresAt: req.expiresAt,
+    emailDeliveryStatus: req.emailDeliveryStatus,
     completedReviewId: req.completedReviewId,
     token: req.token,
     skillId: req.skillId ?? undefined,
@@ -468,6 +440,8 @@ export async function fetchPeerReviewInvites(
       skillId: (row.skill_id as string) ?? null,
       status,
       sentAt: row.created_at as string,
+      expiresAt: typeof row.expires_at === "string" ? row.expires_at : undefined,
+      emailDeliveryStatus: typeof row.email_delivery_status === "string" ? row.email_delivery_status : undefined,
       completedReviewId: (row.completed_review_id as string) ?? undefined,
       recordSource: "peer",
     };
@@ -811,10 +785,6 @@ export async function loadPeerReviewPageData(userId: string): Promise<{
 
   const allContextRequests = [...peerReviewInvites, ...contextRequests];
   const skillRefs = declaredSkills.map((skill) => ({ id: skill.id, name: skill.name }));
-
-  if (!skillRefs.length) {
-    void safeLoad(() => cleanupOrphanedLearnerReviewData(userId), undefined);
-  }
 
   const localProjects = filterProjectsForDeclaredSkills(
     attachContributors(

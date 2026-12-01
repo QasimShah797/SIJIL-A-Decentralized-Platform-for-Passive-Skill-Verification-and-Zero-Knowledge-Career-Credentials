@@ -202,7 +202,7 @@ function rowToPeerReview(row: Record<string, unknown>): PeerReviewRecordView {
     comment: row.comment as string,
     recommendation: (row.recommendation as string) ?? undefined,
     date: resolvePeerReviewDate(row),
-    contextStatus: (row.context_status as string) ?? CONTEXT_STATUS.VERIFIED,
+    contextStatus: (row.context_status as string) ?? CONTEXT_STATUS.PENDING,
     contributorVerification: (row.contributor_verification as string) ?? undefined,
     trustWeight: (row.trust_weight as string) ?? categoricalTrustWeight(score),
     trustWeightScore: score,
@@ -456,7 +456,49 @@ async function fetchContributorsForProject(
     }
   }
 
-  return dedupeContributors(contributors);
+  const existing = dedupeContributors(contributors);
+  if (project.source !== "GitHub") return existing;
+  const connection = await getGitHubConnection(userId);
+  const learnerLogin = connection?.username?.trim().toLowerCase();
+  const repository = project.repoFullName;
+  if (!connection || !learnerLogin || !repository || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) return [];
+
+  const headers = { Authorization: `Bearer ${connection.token}`, Accept: "application/vnd.github+json" };
+  const accounts = await Promise.all(["contributors", "collaborators"].map(async (endpoint) => {
+    const result: { login?: string; avatar_url?: string; type?: string }[] = [];
+    const signal = AbortSignal.timeout(8_000);
+    for (let page = 1; ; page += 1) {
+      const response = await fetch(
+        `https://api.github.com/repos/${repository}/${endpoint}?per_page=100&page=${page}`,
+        { headers, signal },
+      ).catch(() => null);
+      if (!response?.ok) return null;
+      const rows: unknown = await response.json().catch(() => null);
+      if (!Array.isArray(rows)) return null;
+      result.push(...rows);
+      if (!response.headers.get("link")?.includes('rel="next"')) return result;
+    }
+  }));
+  if (accounts.every((result) => result === null)) {
+    throw new AppError("Could not verify project collaborators with GitHub", 502);
+  }
+  const eligible = new Map<string, PeerReviewContributorView>();
+  for (const account of accounts.flatMap((result) => result ?? [])) {
+    const login = account.login?.trim().toLowerCase();
+    if (!login || login === learnerLogin || account.type === "Bot") continue;
+    const recorded = existing.find((entry) => entry.handle?.toLowerCase() === login);
+    eligible.set(login, {
+      id: recorded?.id ?? login,
+      name: recorded?.name ?? account.login!,
+      handle: account.login,
+      avatarUrl: account.avatar_url,
+      role: displayRoleForRelationship(RELATIONSHIP.CONTRIBUTOR),
+      relationship: RELATIONSHIP.CONTRIBUTOR,
+      verified: true,
+      reviewStatus: "Review Pending",
+    });
+  }
+  return [...eligible.values()];
 }
 
 async function enrichContributorEmails(
@@ -677,7 +719,7 @@ function buildReviewInsertPayload(input: {
   skillId: string | null;
   rating: number;
   comment: string;
-  recommendation: string;
+  recommendation?: string;
   origin: string;
   imported: boolean;
   reviewType: string;
@@ -1006,10 +1048,12 @@ export class PeerReviewService {
     const skill = skillResult.data;
     if (!skill) throw new AppError("Skill not found", 404);
 
-    const recipient = invitationRecipient({
+    const publishedRecipient = invitationRecipient({
       profileEmail: contributor.email,
-      requestedEmail: input.contributorEmail,
     });
+    const recipient = publishedRecipient ?? (project.source === "GitHub"
+      ? publicContributorEmail(input.contributorEmail)
+      : undefined);
 
     const existing = await findExistingReview(userId, project, contributor);
     if (existing) {
@@ -1031,10 +1075,8 @@ export class PeerReviewService {
     if (resolvedPendingInvite) {
       const storedInviteEmail = resolvedPendingInvite.contributor_email as string;
       const delivery = storedDeliveryStatus(resolvedPendingInvite.email_delivery_status);
-      if (input.resend && !canResendStoredInvitation({
-        storedInviteEmail,
-        profileEmail: recipient,
-      })) {
+      const sameRecipient = recipient && recipient === publicContributorEmail(storedInviteEmail);
+      if (input.resend && !sameRecipient) {
         return {
           inviteId: resolvedPendingInvite.id as string,
           token: resolvedPendingInvite.token as string,
@@ -1076,7 +1118,7 @@ export class PeerReviewService {
 
     if (!recipient) {
       throw new AppError(
-        "Email unavailable. GitHub has not published a profile email for this contributor.",
+        "Enter a valid contact email for this project contributor.",
         400,
       );
     }
@@ -1187,10 +1229,6 @@ export class PeerReviewService {
       throw new AppError("This review has already been submitted", 410);
     }
     if (new Date(invite.expires_at as string) < new Date()) {
-      await supabaseService.client
-        .from("peer_review_invites")
-        .update({ status: PEER_REVIEW_INVITE_STATUS.EXPIRED })
-        .eq("id", invite.id);
       throw new AppError("Review link has expired", 410);
     }
 
@@ -1222,10 +1260,6 @@ export class PeerReviewService {
       throw new AppError("Review already submitted", 409);
     }
     if (new Date(invite.expires_at as string) < new Date()) {
-      await supabaseService.client
-        .from("peer_review_invites")
-        .update({ status: PEER_REVIEW_INVITE_STATUS.EXPIRED })
-        .eq("id", invite.id);
       throw new AppError("Review invite has expired", 410);
     }
 
@@ -1276,40 +1310,15 @@ export class PeerReviewService {
       contextStatus: labels.contextStatus,
     });
 
-    const { data: review, error: reviewErr } = await supabaseService.client
-      .from("peer_reviews")
-      .insert(payload)
-      .select("*")
-      .single();
-
-    if (reviewErr?.code === "23505") {
-      await supabaseService.client
-        .from("peer_review_invites")
-        .update({ status: PEER_REVIEW_INVITE_STATUS.COMPLETED })
-        .eq("id", invite.id)
-        .in("status", [...OPEN_INVITE_LIFECYCLE]);
-      throw new AppError("Review already submitted", 409);
+    const { data: result, error: reviewErr } = await supabaseService.client
+      .rpc("submit_sijil_peer_review", { p_token: input.token, p_invite_id: invite.id, p_review: payload });
+    if (reviewErr?.code === "23505" || result?.status === "completed") throw new AppError("Review already submitted", 409);
+    if (result?.status === "expired") throw new AppError("Review invite has expired", 410);
+    if (result?.status === "invalid") throw new AppError("Review invite is invalid or expired", 404);
+    if (reviewErr || result?.status !== "submitted" || !result.review) {
+      throw new AppError("Failed to store review", 500);
     }
-
-    if (reviewErr || !review) {
-      throw new AppError(reviewErr?.message ?? "Failed to store review", 500);
-    }
-
-    const { data: claimed } = await supabaseService.client
-      .from("peer_review_invites")
-      .update({
-        status: PEER_REVIEW_INVITE_STATUS.COMPLETED,
-        completed_review_id: review.id,
-      })
-      .eq("id", invite.id)
-      .in("status", [...OPEN_INVITE_LIFECYCLE])
-      .select("id")
-      .maybeSingle();
-
-    if (!claimed) {
-      await supabaseService.client.from("peer_reviews").delete().eq("id", review.id);
-      throw new AppError("Review already submitted", 409);
-    }
+    const review = result.review;
 
     const skillId = (invite.skill_id as string) ?? null;
     if (skillId) {
@@ -1479,10 +1488,12 @@ export class PeerReviewService {
 
     const project = await resolveProject(userId, invite.project_id as string);
     const contributor = await ensureContributorVerified(userId, project, invite.contributor_id as string);
-    if (!canResendStoredInvitation({
-      storedInviteEmail: invite.contributor_email as string,
+    const storedEmail = invite.contributor_email as string;
+    const canResend = contributor.email ? canResendStoredInvitation({
+      storedInviteEmail: storedEmail,
       profileEmail: contributor.email,
-    })) {
+    }) : project.source === "GitHub" && Boolean(publicContributorEmail(storedEmail));
+    if (!canResend) {
       return {
         inviteId: invite.id as string,
         token: invite.token as string,
@@ -1498,7 +1509,7 @@ export class PeerReviewService {
       projectId: invite.project_id as string,
       projectName: invite.project_name as string,
       contributorName: invite.contributor_name as string,
-      contributorEmail: contributor.email as string,
+      contributorEmail: invite.contributor_email as string,
       skillName: (invite.skill as string) ?? "Declared competency",
       token: invite.token as string,
       expiresAt: invite.expires_at as string,

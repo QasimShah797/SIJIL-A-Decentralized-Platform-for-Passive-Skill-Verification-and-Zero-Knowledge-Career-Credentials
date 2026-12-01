@@ -6,6 +6,7 @@ import type { WalletShareFieldId } from "@/lib/wallet-competency-shared";
 import {
   assessEvidenceShareAvailability,
   findUniqueWalletSkill,
+  peerCandidates,
 } from "@/lib/evidence-share-availability";
 import {
   emailPublicShareApi,
@@ -65,14 +66,23 @@ export function SignedPresentationCard({ onBack }: { onBack: () => void }) {
   const shareCredentials = useMemo(() => credentials.map((credential) => {
     const title = credential.skill !== "—" ? credential.skill : credential.name;
     const record = findUniqueWalletSkill(walletRows ?? [], title);
-    const repos = record?.evidencePackage.github.repos ?? [];
-    const attempt = record?.evidencePackage.practicalTask.latestAttempt ?? record?.evidencePackage.practicalTask.attemptHistory[0];
-    const hasCommitCounts = repos.some((repo) => typeof repo.learner_commit_count === "number");
-    const hasCommitDates = repos.some((repo) => typeof repo.learner_last_commit_at === "string");
-    const hasMarks = attempt?.correctCount != null && (attempt.totalQuestions ?? 0) > 0;
-    const hasPercentage = attempt?.scorePercent != null;
-    const githubMetrics = [hasCommitCounts && "learner commit counts", hasCommitDates && "latest commit dates"].filter(Boolean).join(" and ");
-    const assessmentMetrics = [hasMarks && "latest marks", hasPercentage && "percentage"].filter(Boolean).join(" and ");
+    const evidence = record?.evidencePackage;
+    const repos = evidence?.github.repos.filter((repo) => repo.full_name || repo.repo_name) ?? [];
+    const counts = repos.map((repo) => repo.learner_commit_count as number | undefined);
+    const commitTotal = counts.length && counts.every((count) => count != null && Number.isSafeInteger(count) && count >= 0)
+      ? counts.reduce<number>((total, count) => total + (count ?? 0), 0)
+      : null;
+    const attempt = evidence?.practicalTask.latestAttempt ?? evidence?.practicalTask.attemptHistory[0];
+    const score = attempt?.scorePercent;
+    const courses = evidence?.lms.courses ?? [];
+    const assignments = evidence?.lms.assignments.length ?? 0;
+    const completed = courses.some((course) => /^(completed|complete)$/i.test(String(course.completion_status ?? course.status ?? "")));
+    const peerReviews = evidence ? peerCandidates(evidence).length : 0;
+    const teacherFeedback = evidence?.teacherFeedback.length ?? 0;
+    const reviewCount = peerReviews + teacherFeedback;
+    const hasGithubReview = Boolean(evidence && [...evidence.peerReviews, ...evidence.github.reviews]
+      .some((review) => /github/i.test(String(review.source ?? review.origin ?? ""))));
+    const reviewSources = [teacherFeedback > 0 && "Moodle", hasGithubReview && "GitHub"].filter(Boolean).join(" & ");
     return {
       id: credential.id,
       title,
@@ -80,15 +90,16 @@ export function SignedPresentationCard({ onBack }: { onBack: () => void }) {
       status: statusLabel(credential),
       issuedAt: credential.validFrom,
       evidenceAvailability: assessEvidenceShareAvailability(record?.evidencePackage),
-      recruiterEvidencePreview: record ? {
-        github_evidence: !repos.length ? "GitHub activity summary" : githubMetrics
-          ? `Repositories, languages, links and available ${githubMetrics}`
-          : "Repositories, languages and links. SIJIL checks GitHub for missing commit metrics when you share.",
-        practical_task_result: assessmentMetrics
-          ? `Completed attempt count and ${assessmentMetrics}`
-          : "Completed attempt count. Marks and percentage unavailable.",
-        lms_evidence: "Course and assignment counts",
-        peer_reviews: "Review count",
+      recruiterEvidencePreview: evidence ? {
+        github_evidence: repos.length
+          ? `${repos.length} ${repos.length === 1 ? "repository" : "repositories"}${commitTotal == null ? "" : ` · ${commitTotal} commits`}`
+          : "GitHub activity on file",
+        practical_task_result: score != null && Number.isFinite(score) ? `Completed (${score}%)` : "Completed",
+        lms_evidence: [
+          completed ? "Course completed" : courses.length ? `${courses.length} ${courses.length === 1 ? "course" : "courses"}` : "",
+          assignments ? `${assignments} ${assignments === 1 ? "assignment" : "assignments"}` : "",
+        ].filter(Boolean).join(" · ") || "Moodle activity on file",
+        peer_reviews: `${reviewCount} ${reviewCount === 1 ? "review" : "reviews"}${reviewSources ? ` (${reviewSources})` : ""}`,
       } : undefined,
     };
   }), [credentials, walletRows]);

@@ -44,9 +44,9 @@ type ImportableReview = {
   body: string;
   evidenceLabel: string;
   evidenceUrl: string;
-  rating: number;
+  rating: null;
   recommendation: string;
-  kind: "pr-review" | "pr-comment" | "issue-comment";
+  kind: "pr-review" | "pr-comment";
   prNumber: number;
   reviewState?: string;
   reviewDate: string;
@@ -111,7 +111,7 @@ export async function syncContributorsForRepo(
 
     const contributorRows = contributors.map((c) => {
       const login = (c.login as string) ?? "";
-      if (login) logins.add(login.toLowerCase());
+      if (login && c.type !== "Bot") logins.add(login.toLowerCase());
       const resolvedEmail = emailByLogin.get(login.toLowerCase()) ?? null;
       return {
         user_id: userId,
@@ -161,40 +161,6 @@ export async function syncContributorsForRepo(
     }
   } catch {
     // Best-effort contributor sync.
-  }
-
-  return logins;
-}
-
-async function loadContributorLogins(
-  userId: string,
-  repoId: number,
-  evidenceRecordId: string | null,
-): Promise<Set<string>> {
-  const logins = new Set<string>();
-
-  const { data: fromRepo } = await supabaseService.client
-    .from("github_repo_contributors")
-    .select("contributor_login")
-    .eq("user_id", userId)
-    .eq("repo_id", repoId);
-
-  for (const row of fromRepo ?? []) {
-    const login = (row.contributor_login as string)?.toLowerCase();
-    if (login) logins.add(login);
-  }
-
-  if (evidenceRecordId) {
-    const { data: fromContext } = await supabaseService.client
-      .from("reviewer_contexts")
-      .select("reviewer_login")
-      .eq("user_id", userId)
-      .eq("evidence_record_id", evidenceRecordId);
-
-    for (const row of fromContext ?? []) {
-      const login = (row.reviewer_login as string)?.toLowerCase();
-      if (login) logins.add(login);
-    }
   }
 
   return logins;
@@ -252,15 +218,16 @@ async function collectReviewsForPullRequest(
 
         const state = (rv.state as string) ?? "COMMENTED";
         const body = (rv.body as string) ?? "";
-        if (!body.trim() && state === "COMMENTED") continue;
+        if (!["APPROVED", "CHANGES_REQUESTED", "COMMENTED"].includes(state)
+          || (!body.trim() && state === "COMMENTED") || !rv.submitted_at) continue;
 
         items.push({
           externalReference: `github:pr-review:${fullName}#${prNumber}:${rv.id}`,
           reviewerLogin,
-          body: body.trim() || `GitHub PR review: ${state}`,
+          body: body.trim(),
           evidenceLabel: `${repoName} — PR #${prNumber} review`,
           evidenceUrl: prUrl,
-          rating: state === "APPROVED" ? 4 : state === "CHANGES_REQUESTED" ? 2 : 3,
+          rating: null,
           recommendation: state === "APPROVED"
             ? CONTEXT_RECOMMENDATION.SUPPORT
             : state === "CHANGES_REQUESTED"
@@ -269,7 +236,7 @@ async function collectReviewsForPullRequest(
           kind: "pr-review",
           prNumber,
           reviewState: state,
-          reviewDate: (rv.submitted_at as string) ?? new Date().toISOString(),
+          reviewDate: rv.submitted_at as string,
         });
       }
     }
@@ -287,7 +254,7 @@ async function collectReviewsForPullRequest(
         const author = cm.user as { login?: string } | undefined;
         const reviewerLogin = author?.login ?? "";
         const body = (cm.body as string) ?? "";
-        if (!reviewerLogin || !body.trim()) continue;
+        if (!reviewerLogin || !body.trim() || !cm.created_at) continue;
 
         items.push({
           externalReference: `github:pr-comment:${fullName}#${prNumber}:${cm.id}`,
@@ -295,42 +262,11 @@ async function collectReviewsForPullRequest(
           body,
           evidenceLabel: `${repoName} — PR #${prNumber} review comment`,
           evidenceUrl: (cm.html_url as string) ?? prUrl,
-          rating: 3,
+          rating: null,
           recommendation: CONTEXT_RECOMMENDATION.SUPPORT,
           kind: "pr-comment",
           prNumber,
-          reviewDate: (cm.created_at as string) ?? new Date().toISOString(),
-        });
-      }
-    }
-  }
-
-  // 4. Issue comments on the PR thread
-  const issueCommentsResp = await fetch(
-    `${GH}/repos/${fullName}/issues/${prNumber}/comments?per_page=100`,
-    { headers },
-  );
-  if (issueCommentsResp.ok) {
-    const issueComments = await issueCommentsResp.json() as Array<Record<string, unknown>>;
-    if (Array.isArray(issueComments)) {
-      for (const cm of issueComments) {
-        const author = cm.user as { login?: string } | undefined;
-        const reviewerLogin = author?.login ?? "";
-        const body = (cm.body as string) ?? "";
-        if (!reviewerLogin || !body.trim()) continue;
-        if (/^approved these changes/i.test(body.trim())) continue;
-
-        items.push({
-          externalReference: `github:issue-comment:${fullName}#${prNumber}:${cm.id}`,
-          reviewerLogin,
-          body,
-          evidenceLabel: `${repoName} — PR #${prNumber} issue comment`,
-          evidenceUrl: (cm.html_url as string) ?? prUrl,
-          rating: 3,
-          recommendation: CONTEXT_RECOMMENDATION.SUPPORT,
-          kind: "issue-comment",
-          prNumber,
-          reviewDate: (cm.created_at as string) ?? new Date().toISOString(),
+          reviewDate: cm.created_at as string,
         });
       }
     }
@@ -350,17 +286,12 @@ export async function importGitHubReviewsForEvidence(
   const fullName = target.repo_full_name
     ?? (target.metadata?.full_name as string | undefined);
   const repoId = target.github_repo_id;
-  if (!fullName || !repoId) return 0;
+  if (!fullName || !repoId || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(fullName)) return 0;
 
   const learnerLogin = ghConn.username.toLowerCase();
   const projectId = `gh-${repoId}`;
 
-  await syncContributorsForRepo(userId, target, ghConn);
-  const contributorLogins = await loadContributorLogins(
-    userId,
-    repoId,
-    target.evidence_record_id,
-  );
+  const contributorLogins = await syncContributorsForRepo(userId, target, ghConn);
 
   let skillId: string | null = null;
   let skillName = target.linked_skill_name ?? "General";
@@ -382,6 +313,17 @@ export async function importGitHubReviewsForEvidence(
       skillName = Array.isArray(skillLink.declared_skills)
         ? skillLink.declared_skills[0]?.name ?? skillName
         : skillLink.declared_skills.name ?? skillName;
+    }
+  }
+
+  if (!skillId && target.github_repo_id != null) {
+    const { data: repo } = await supabaseService.client.from("github_repos")
+      .select("linked_skill_id").eq("user_id", userId).eq("repo_id", target.github_repo_id).maybeSingle();
+    if (repo?.linked_skill_id) {
+      const { data: skill } = await supabaseService.client.from("declared_skills")
+        .select("id, name").eq("user_id", userId).eq("id", repo.linked_skill_id).maybeSingle();
+      skillId = skill?.id ?? null;
+      skillName = skill?.name ?? skillName;
     }
   }
 
@@ -422,6 +364,8 @@ export async function importGitHubReviewsForEvidence(
     const pulls = await fetchPullRequests(fullName, ghConn.token);
 
     for (const pr of pulls) {
+      const author = pr.user as { login?: string } | null;
+      if (!skillId || author?.login?.trim().toLowerCase() !== learnerLogin) continue;
       const prNumber = pr.number as number;
       const prUrl = (pr.html_url as string) ?? target.repository_url;
       const candidates = await collectReviewsForPullRequest(
@@ -440,9 +384,11 @@ export async function importGitHubReviewsForEvidence(
         const ok = await insertImportedReview({
           ...baseReview,
           reviewer_name: item.reviewerLogin,
-          ...reviewTrustFields(knownContributor ? "Same repo contributor" : "GitHub reviewer"),
-          context_status: CONTEXT_STATUS.VERIFIED,
-          context_verified: true,
+          ...reviewTrustFields(knownContributor ? "Same repo contributor" : "GitHub reviewer", knownContributor),
+          status: "completed",
+          verification_status: knownContributor ? "verified" : null,
+          context_status: knownContributor ? CONTEXT_STATUS.VERIFIED : CONTEXT_STATUS.PENDING,
+          context_verified: knownContributor,
           contributor_verification: knownContributor
             ? CONTRIBUTOR_VERIFICATION.VERIFIED
             : CONTRIBUTOR_VERIFICATION.NOT_CONTRIBUTOR,

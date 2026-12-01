@@ -33,7 +33,7 @@ describe("contributor feedback delivery status", () => {
   });
 
   it("shows a confirmed send separately from a failure", () => {
-    expect(contributorStory(row("Invite Sent")).label).toBe("Waiting");
+    expect(contributorStory(row("Invite Sent")).label).toBe("No reply yet");
     expect(contributorStory(row("Email failed")).label).toBe("Email not accepted");
     expect(contributorStory(row("Email pending")).action).toBe("none");
   });

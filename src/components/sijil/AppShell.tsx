@@ -1,6 +1,7 @@
 import { ZKP_UI_ENABLED } from "@/lib/zkp-ui";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { VerificationBell } from "@/components/zkp/VerificationBell";
+import { AccountSettings } from "@/components/auth/AccountSettings";
 import { useState } from "react";
 import {
   CalendarClock,
@@ -391,6 +392,7 @@ export function AppShell({
           <div className="flex items-center gap-1 sm:gap-2">
             <ThemeToggle />
             {ZKP_UI_ENABLED && (role === "learner" || role === "recruiter") ? <VerificationBell role={role} /> : null}
+            {(role === "learner" || role === "recruiter") && <AccountSettings role={role} />}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 {role === "recruiter" ? (

@@ -681,7 +681,7 @@ export type PeerReview = {
   projectName?: string;
   evidenceLabel: string;
   evidenceUrl?: string;
-  rating: 1 | 2 | 3 | 4 | 5;
+  rating: 1 | 2 | 3 | 4 | 5 | null;
   comment: string;
   recommendation?: Recommendation;
   date: string;              // ISO
@@ -771,6 +771,7 @@ export type ReviewInvitation = {
   skillId?: string;
   recordSource?: "peer" | "request" | "legacy";
   expiresAt?: string;
+  emailDeliveryStatus?: string;
 };
 
 const INV_KEY = "sijil.reviewInvitations.v1";

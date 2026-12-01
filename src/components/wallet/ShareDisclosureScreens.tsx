@@ -194,7 +194,7 @@ function InfoTip({ text }: { text: string }) {
 }
 
 export function RecruiterShareDisclosure({
-  skillName, learnerName, issuer, issuedAt, selectedFields, onChangeFields, evidenceModes, onChangeEvidenceModes,
+  skillName, learnerName, issuer, issuedAt, verified, selectedFields, onChangeFields, evidenceModes, onChangeEvidenceModes,
   evidenceAvailability, evidencePreview, evidenceStatus, onRefreshEvidence, credentials, activeId, onChooseCredential,
   onCancel, onConfirm, confirming, canContinue, step,
 }: {
@@ -202,6 +202,7 @@ export function RecruiterShareDisclosure({
   learnerName: string;
   issuer: string;
   issuedAt?: string | null;
+  verified: boolean;
   selectedFields: string[];
   onChangeFields: (next: string[]) => void;
   evidenceModes: EvidenceModes;
@@ -223,8 +224,18 @@ export function RecruiterShareDisclosure({
   const editing = step === "choose";
   const cards = EVIDENCE_CARDS.filter((card) => evidenceStatus === "ready" && evidenceAvailability?.[card.id]?.present);
   const included = cards.filter((card) => evidenceModes[card.id] !== "omit");
-  const titleFor = (card: (typeof EVIDENCE_CARDS)[number]) =>
-    card.id === "lms_evidence" ? "Moodle Activity" : card.id === "peer_reviews" ? "Peer Review Feedback" : card.title;
+  const labels: Record<keyof EvidenceModes, { title: string; preview?: string; description: string }> = {
+    practical_task_result: { title: "Assessment (Practical Task)", preview: "Assessment (Practical)", description: "Share hands-on task result and score." },
+    github_evidence: { title: "GitHub Activity", description: "Share repository details and your contributor activity." },
+    lms_evidence: { title: "Moodle Activity", description: "Share course completion and assignment status." },
+    peer_reviews: { title: "Peer Review", description: "Share feedback from trainers and peers (Moodle or GitHub)." },
+  };
+  const identityPreview = [
+    { label: "Learner", value: learnerName },
+    { label: "Competency", value: skillName },
+    { label: "Issued On", value: formatDate(issuedAt) },
+  ];
+  const verifiedBadge = verified && <span className="sd-verified"><Check className="size-3" aria-hidden="true" />Verified</span>;
 
   return (
     <div className="sd-page sd-recruiter">
@@ -234,22 +245,22 @@ export function RecruiterShareDisclosure({
         <strong>Share with Recruiters</strong>
       </nav>
       <ol className="sd-steps" aria-label="Share steps">
-        <li className={editing ? "is-active" : "is-done"} aria-current={editing ? "step" : undefined}>Choose Information</li>
-        <li className={editing ? "" : "is-active"} aria-current={editing ? undefined : "step"}>Preview &amp; Confirm</li>
-        <li>Share</li>
+        <li className={editing ? "is-active" : "is-done"} aria-current={editing ? "step" : undefined}><ClipboardList size={15} aria-hidden="true" />Choose Information</li>
+        <li className={editing ? "" : "is-active"} aria-current={editing ? undefined : "step"}><Eye size={15} aria-hidden="true" />Preview &amp; Confirm</li>
+        <li><Send size={15} aria-hidden="true" />Share</li>
       </ol>
       <header className="sd-header">
         <div className="sd-header-main">
           <div className="sd-header-icon"><Users className="size-6" aria-hidden="true" /></div>
           <div>
             <h1 className="sd-title">Share with Recruiters</h1>
-            <p className="sd-sub">Choose what SIJIL recruiters can see.</p>
+            <p className="sd-sub">Choose what SIJIL recruiters can see from your {skillName} credential.</p>
           </div>
         </div>
         <div className="sd-cred-chip">
           <span className="sd-cred-chip-icon" aria-hidden="true">{"</>"}</span>
           <div><strong>{skillName} Credential</strong><span>Issued by {issuer}</span></div>
-          <span className="sd-anchor-muted">Signature checked on share</span>
+          {verifiedBadge}
         </div>
       </header>
       {credentials.length > 1 && (
@@ -266,16 +277,21 @@ export function RecruiterShareDisclosure({
           <h2 id="sd-recruiter-options" className="sd-card-title">{editing ? "Select Information to Share" : "Confirm Sharing"}</h2>
           {editing ? (
             <div className="sd-options">
+              <p className="sd-card-sub">Turn on the details you want to make visible to recruiters.</p>
               {credentials.length > 1 && <p className="sd-card-sub">Identity and issue date settings apply to all selected credentials.</p>}
               {RECRUITER_DISCLOSURE_FIELDS.map((field) => (
                 <DisclosureSwitch key={field.id} label={field.label} description={field.description}
                   icon={field.icon} checked={selected.has(field.id)}
                   onChange={() => onChangeFields(toggleField(selectedFields, field.id))} />
               ))}
-              {cards.map((card) => (
+              {EVIDENCE_CARDS.map((card) => (
                 <div key={card.id}>
-                  <DisclosureSwitch label={titleFor(card)} description={card.description}
+                  <DisclosureSwitch label={labels[card.id].title}
+                    description={evidenceStatus === "ready" && !evidenceAvailability?.[card.id]?.present
+                      ? "No evidence linked to this credential."
+                      : labels[card.id].description}
                     icon={card.icon} checked={evidenceModes[card.id] !== "omit"}
+                    disabled={!cards.includes(card)}
                     onChange={(checked) => onChangeEvidenceModes({ ...evidenceModes, [card.id]: checked ? "details" : "omit" })} />
                   {ZKP_UI_ENABLED && evidenceModes[card.id] !== "omit" && evidenceAvailability?.[card.id]?.privateAllowed && (
                     <label className="mt-2 inline-flex items-center gap-2 text-xs text-slate-600">
@@ -307,16 +323,20 @@ export function RecruiterShareDisclosure({
           <div className="sd-preview-card" aria-live="polite">
             <div className="sd-preview-head">
               <span className="sd-cred-chip-icon" aria-hidden="true">{"</>"}</span>
-              <div><strong>{selected.has("competency_name") ? skillName + " Credential" : "Digital Credential"}</strong><span>SIJIL Digital Credential</span></div>
+              <div><strong>{selected.has("competency_name") ? skillName + " Credential" : "Digital Credential"}</strong><span>{verified ? "SIJIL Verified Credential" : "SIJIL Digital Credential"}</span></div>
+              {verifiedBadge}
             </div>
             <dl className="sd-preview-rows">
-              {selected.has("learner_name") && <div className="sd-preview-row"><dt>Learner Name</dt><dd>{learnerName}</dd></div>}
-              {selected.has("competency_name") && <div className="sd-preview-row"><dt>Competency</dt><dd>{skillName}</dd></div>}
-              {selected.has("timestamps") && <div className="sd-preview-row"><dt>Issue Date</dt><dd>{formatDate(issuedAt)}</dd></div>}
+              {RECRUITER_DISCLOSURE_FIELDS.map((field, index) => selected.has(field.id) && (
+                <div key={field.id} className="sd-preview-row">
+                  <dt><span className="sd-preview-row-icon" aria-hidden="true">{field.icon}</span>{identityPreview[index].label}</dt>
+                  <dd>{identityPreview[index].value}</dd>
+                </div>
+              ))}
               {included.map((card) => (
                 <div key={card.id} className="sd-preview-row">
-                  <dt>{titleFor(card)}</dt>
-                  <dd><Check className="mr-1 inline size-4 rounded-full bg-emerald-100 p-0.5 text-emerald-800" aria-hidden="true" />
+                  <dt><span className="sd-preview-row-icon" aria-hidden="true">{card.icon}</span>{labels[card.id].preview ?? labels[card.id].title}</dt>
+                  <dd>{(card.id !== "github_evidence") && <Check className="mr-1 inline size-3.5 rounded-full bg-green-500 p-0.5 text-white" aria-hidden="true" />}
                     {evidenceModes[card.id] === "private" ? "Private proof" : evidencePreview?.[card.id] ?? "Summary included"}
                   </dd>
                 </div>
@@ -337,11 +357,12 @@ export function RecruiterShareDisclosure({
   );
 }
 
-function DisclosureSwitch({ label, description, icon, checked, onChange }: {
+function DisclosureSwitch({ label, description, icon, checked, disabled, onChange }: {
   label: string;
   description: string;
   icon: ReactNode;
   checked: boolean;
+  disabled?: boolean;
   onChange: (next: boolean) => void;
 }) {
   const id = useId();
@@ -349,7 +370,7 @@ function DisclosureSwitch({ label, description, icon, checked, onChange }: {
     <label htmlFor={id} className="sd-option sd-recruiter-row">
       <span className="sd-option-icon" aria-hidden="true">{icon}</span>
       <span className="sd-option-copy"><strong>{label}</strong><span id={id + "-hint"}>{description}</span></span>
-      <Switch id={id} aria-label={label} aria-describedby={id + "-hint"} checked={checked} onCheckedChange={onChange}
+      <Switch id={id} aria-label={label} aria-describedby={id + "-hint"} checked={checked} disabled={disabled} onCheckedChange={onChange}
         className="ml-auto shrink-0 data-[state=checked]:bg-sijil-blue" />
     </label>
   );

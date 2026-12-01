@@ -8,7 +8,10 @@ import {
   CREDENTIAL_PROOF_TYPE,
   issuerVerificationMethod,
   signCredentialHash,
+  verifyCredentialHash,
 } from "./signing.service";
+import { recomputeStoredDocumentHash } from "./credential-verify";
+import { competencyKey } from "./competency-version";
 import { AppError } from "../utils/AppError";
 import {
   CredentialRow,
@@ -93,6 +96,7 @@ export type CredentialsServiceDeps = {
   requireProvenHolderDid?: (userId: string) => Promise<string>;
   approveIssuance?: typeof ssiService.approveCredentialIssuance;
   signHash?: (hashHex: string) => string;
+  verifyHash?: typeof verifyCredentialHash;
 };
 
 async function callerHasActiveShare(learnerId: string): Promise<boolean> {
@@ -272,6 +276,7 @@ export class CredentialsService {
   private readonly requireProvenHolderDid: (userId: string) => Promise<string>;
   private readonly approveIssuance: typeof ssiService.approveCredentialIssuance;
   private readonly signHash: (hashHex: string) => string;
+  private readonly verifyHash: typeof verifyCredentialHash;
 
   constructor(deps: CredentialsServiceDeps = {}) {
     this.db = deps.db ?? (supabaseService.client as unknown as CredentialsDb);
@@ -279,6 +284,7 @@ export class CredentialsService {
       ?? ((id) => ssiService.requireProvenHolderDid(id));
     this.approveIssuance = deps.approveIssuance ?? ssiService.approveCredentialIssuance.bind(ssiService);
     this.signHash = deps.signHash ?? signCredentialHash;
+    this.verifyHash = deps.verifyHash ?? verifyCredentialHash;
   }
 
   private async readIssuanceScope(userId: string, skillId: string) {
@@ -314,26 +320,48 @@ export class CredentialsService {
     return { skill, evidenceRows, eligibility };
   }
 
-  async readiness(userId: string, skillId: string): Promise<{ ready: boolean; reason: string | null }> {
-    const { eligibility } = await this.readIssuanceScope(userId, skillId);
+  private async latestVersion(userId: string, skillName: string) {
+    const { data, error } = await this.db.from("competency_credential_versions")
+      .select("id, status, credential_id, version_number")
+      .eq("learner_user_id", userId).eq("competency_key", competencyKey(skillName))
+      .order("version_number", { ascending: false }).limit(1).maybeSingle();
+    if (error && !isMissingRelationError(error)) throw new AppError(error.message, 500);
+    return data;
+  }
+
+  async readiness(userId: string, skillId: string) {
+    const { skill, eligibility } = await this.readIssuanceScope(userId, skillId);
+    const version = await this.latestVersion(userId, String(skill.name));
+    const credential = version && version.status !== "issued"
+      ? null
+      : await this.findActiveCredentialForSkill(userId, skillId, String(skill.name), version ?? undefined);
+    const state = {
+      versionId: version?.id ?? null,
+      credentialId: credential?.id ?? null,
+      anchorStatus: credential?.anchor_status ?? null,
+      eligible: false,
+    };
+    const unavailable = (reason: string) => ({ ...state, ready: false, reason });
+    if (credential) return unavailable("Credential is in your wallet");
+    if (version) return unavailable("This competency version requires issuer validation.");
     try {
       await resolveAssessmentCommitment(this.db, userId, skillId);
     } catch (error) {
       if (!(error instanceof AppError) || error.statusCode !== 409) throw error;
-      return { ready: false, reason: error.message };
+      return unavailable(error.message);
     }
     if (!evidenceMeetsTrustTier(eligibility.evidence)) {
-      return { ready: false, reason: "Link qualifying supporting evidence to this competency." };
+      return unavailable("Link qualifying supporting evidence to this competency.");
     }
     const gate = await this.checkIssuanceEvidence(skillId, eligibility);
-    if (!gate.ok) return { ready: false, reason: gate.message };
+    if (!gate.ok) return unavailable(gate.message);
     try {
       await this.requireProvenHolderDid(userId);
     } catch (error) {
       if (!(error instanceof AppError) || error.statusCode !== 409) throw error;
-      return { ready: false, reason: error.message };
+      return { ...unavailable(error.message), eligible: true };
     }
-    return { ready: true, reason: null };
+    return { ...state, eligible: true, ready: true, reason: null };
   }
 
   private async checkIssuanceEvidence(skillId: string, eligibility: IssuanceGateInput) {
@@ -368,12 +396,13 @@ export class CredentialsService {
     const gate = await this.checkIssuanceEvidence(input.skillId, eligibility);
     if (!gate.ok) throw new AppError(gate.message, gate.status);
 
-    const activeExisting = await this.findActiveCredentialForSkill(userId, String(skill.name));
-    if (activeExisting) return rowToView(activeExisting);
-
     const holderDid = await this.requireProvenHolderDid(userId);
     const assessmentCommitment = await resolveAssessmentCommitment(this.db, userId, input.skillId);
     await this.approveIssuance(userId, input.skillId, holderDid, input.approval);
+    const version = await this.latestVersion(userId, String(skill.name));
+    if (version) throw new AppError("This competency version requires issuer validation.", 409);
+    const activeExisting = await this.findActiveCredentialForSkill(userId, input.skillId, String(skill.name));
+    if (activeExisting) return rowToView(activeExisting);
 
     const { data: profile } = await this.db
       .from("learner_profiles")
@@ -404,6 +433,7 @@ export class CredentialsService {
       issuerDid,
       holderDid,
       skill: skill.name as string,
+      skillId: input.skillId,
       evidenceCount: evidenceHashes.length,
       evidenceHashes,
       validFrom,
@@ -480,7 +510,7 @@ export class CredentialsService {
     if (error) {
       // Concurrent issuance: return the winner instead of re-signing.
       if (isUniqueViolation(error)) {
-        const raced = await this.findActiveCredentialForSkill(userId, String(skill.name));
+        const raced = await this.findActiveCredentialForSkill(userId, input.skillId, String(skill.name));
         if (raced) return rowToView(raced);
       }
       throw new AppError(error.message, 500);
@@ -517,20 +547,37 @@ export class CredentialsService {
 
   private async findActiveCredentialForSkill(
     userId: string,
+    skillId: string,
     skillName: string,
+    version?: { id: string; credential_id: string | null; version_number: number },
   ): Promise<CredentialRow | null> {
-    const { data, error } = await this.db
+    if (version && !version.credential_id) return null;
+    let query = this.db
       .from("credentials")
       .select("*")
       .eq("user_id", userId)
       .eq("skill_name", skillName)
-      .is("revoked_at", null)
-      .order("valid_from", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
+      .is("revoked_at", null);
+    if (version) query = query.eq("id", version.credential_id!);
+    const { data, error } = await query.order("valid_from", { ascending: false });
     if (error) throw new AppError(error.message, 500);
-    return (data as CredentialRow | null) ?? null;
+    return ((data ?? []) as Array<CredentialRow & { competency_version_id?: string | null }>).find((row) => {
+      if (row.verification_status !== CREDENTIAL_VERIFICATION.VERIFIED
+        || ["pending", "failed", "revoked"].includes(row.revoke_status ?? "")) return false;
+      if ((row.competency_version_id ?? null) !== (version?.id ?? null)) return false;
+      const document = row.credential_document as unknown as CredentialDocument | null;
+      const subject = document?.credentialSubject;
+      if (!row.holder_did || !subject || subject.id !== row.holder_did || subject.skill !== skillName
+        || document?.id !== row.credential_uri || document.issuer !== row.issuer_did) return false;
+      const issuedAt = Date.parse(row.valid_from);
+      if (!Number.isFinite(issuedAt) || issuedAt !== Date.parse(document.validFrom)) return false;
+      if (subject.skillId && subject.skillId !== skillId) return false;
+      const claim = subject.competencyVersion;
+      if (version ? claim?.versionNumber !== version.version_number || claim.competencyKey !== competencyKey(skillName) : claim) return false;
+      const hash = recomputeStoredDocumentHash(document);
+      const proof = (row.proof as { proofValue?: unknown } | null)?.proofValue;
+      return Boolean(hash && hash === row.credential_hash && typeof proof === "string" && this.verifyHash(hash, proof));
+    }) ?? null;
   }
 
   async getByUri(credentialUri: string, caller: AuthCaller): Promise<CredentialView | Partial<CredentialView>> {

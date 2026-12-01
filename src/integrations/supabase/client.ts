@@ -6,7 +6,8 @@ const VITE_SUPABASE_ANON_KEY = String(import.meta.env.VITE_SUPABASE_ANON_KEY ?? 
 
 function assertSupabaseBrowserEnv(): void {
   const normalized = SUPABASE_URL.replace(/\/$/, "");
-  if (!normalized || !/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(normalized)) {
+  const localDevelopment = import.meta.env.DEV && /^http:\/\/(?:localhost|127\.0\.0\.1):\d+$/i.test(normalized);
+  if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(normalized) && !localDevelopment) {
     throw new Error(
       "VITE_SUPABASE_URL is missing or invalid. Set it in .env.local to https://YOUR_PROJECT_REF.supabase.co and restart Vite.",
     );
@@ -27,10 +28,12 @@ assertSupabaseBrowserEnv();
 // untyped. Runtime still uses VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY.
 
 export const supabaseUrl = SUPABASE_URL.replace(/\/$/, "");
+export const supabaseAuthStorageKey = `sb-${new URL(supabaseUrl).hostname.split(".")[0]}-auth-token`;
 
 export const supabase = createClient(supabaseUrl, VITE_SUPABASE_ANON_KEY, {
   auth: {
     storage: localStorage,
+    storageKey: supabaseAuthStorageKey,
     persistSession: true,
     autoRefreshToken: true,
     detectSessionInUrl: true,

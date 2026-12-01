@@ -1,14 +1,16 @@
-﻿import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PracticalTaskCard } from "@/components/practical-tasks/PracticalTasksPagePanels";
 import { ValidationTrailCard } from "@/components/validation/ValidationPagePanels";
 import { supabase } from "@/integrations/supabase/client";
 import type { McqAttemptResultRow } from "@/lib/db/practical-attempts";
 import { buildValidationSummary } from "@/lib/db/validation";
+import { apiRequest } from "@/services/api/client";
 import type { DeclaredSkill } from "@/lib/sijil-data";
 
 vi.mock("@/integrations/supabase/client", () => ({ supabase: { from: vi.fn() } }));
 vi.mock("@/lib/db/credentials", () => ({ fetchCredentials: async () => [] }));
+vi.mock("@/services/api/client", () => ({ apiRequest: vi.fn() }));
 
 const skill: DeclaredSkill = {
   id: "typescript",
@@ -56,11 +58,15 @@ const loadProgress = () => buildValidationSummary("learner-1", skill, { includeA
 
 describe("learner assessment progress", () => {
   beforeEach(() => {
+    vi.mocked(apiRequest).mockResolvedValue(null);
     mcqRows = [];
     legacyRows = [];
     peerRows = [];
     vi.mocked(supabase.from).mockImplementation((table) => {
-      let rows = table === "mcq_task_attempts" ? mcqRows : table === "practical_attempts" ? legacyRows : table === "peer_reviews" ? peerRows : [];
+      let rows = table === "mcq_task_attempts" ? mcqRows : table === "practical_attempts" ? legacyRows
+        : table === "peer_reviews" ? peerRows : table === "github_repos" ? [{
+          user_id: "learner-1", linked_skill_id: skill.id, repo_name: "TypeScript project",
+        }] : [];
       const query = {
         select: () => query,
         eq: (column: string, value: unknown) => {
@@ -123,6 +129,7 @@ describe("learner assessment progress", () => {
 
   it("completes the main Wallet path with no peer review", async () => {
     mcqRows = [completedAttempt];
+    vi.mocked(apiRequest).mockResolvedValue({ credentialId: "credential-1", ready: true, reason: null });
     const summary = await buildValidationSummary("learner-1", { ...skill, pipelineStage: "in_wallet" }, { includeAssessmentProgress: true });
     const { container } = render(<ValidationTrailCard summary={summary} index={0} />);
     expect(screen.getByLabelText("Wallet complete")).toBeInTheDocument();

@@ -72,7 +72,7 @@ export interface SubmitPeerReviewInput {
   token: string;
   rating: number;
   feedback: string;
-  recommendation: string;
+  recommendation?: string;
   reviewerEmail?: string;
   reviewerGithubUsername?: string;
 }

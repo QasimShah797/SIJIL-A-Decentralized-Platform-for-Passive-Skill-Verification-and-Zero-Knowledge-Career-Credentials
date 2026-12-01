@@ -82,6 +82,21 @@ async function idbPut(record: unknown): Promise<void> {
   }
 }
 
+export async function deleteLocalSsiIdentity(userId: string): Promise<void> {
+  if (typeof indexedDB === "undefined") return;
+  const db = await openDb();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(SSI_IDB_STORE, "readwrite");
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error ?? new Error("Could not remove local SSI identity"));
+      tx.objectStore(SSI_IDB_STORE).delete(userId);
+    });
+  } finally {
+    db.close();
+  }
+}
+
 export const indexedDbKeyStore: SsiKeyStore = {
   async load(userId: string): Promise<StoredSsiIdentity | null> {
     const row = await idbGet(userId);

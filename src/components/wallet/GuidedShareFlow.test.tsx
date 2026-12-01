@@ -86,9 +86,9 @@ describe("wallet share flow", () => {
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(screen.getByRole("heading", { name: "Share with Recruiters" })).toBeTruthy();
     expect(screen.getByText("Select Information to Share")).toBeTruthy();
-    expect(screen.getByText("Practical Assessment")).toBeTruthy();
+    expect(screen.getByText("Assessment (Practical Task)")).toBeTruthy();
     expect(screen.queryByText("Show result privately")).toBeNull();
-    const assessment = screen.getByRole("switch", { name: "Practical Assessment" });
+    const assessment = screen.getByRole("switch", { name: "Assessment (Practical Task)" });
     expect(assessment).not.toBeChecked();
     fireEvent.click(assessment);
     expect(screen.getByText("Completed attempt count and latest marks and percentage")).toBeVisible();
@@ -109,17 +109,17 @@ describe("wallet share flow", () => {
     expect(screen.getByRole("heading", { name: "Share My Achievement" })).toBeInTheDocument();
   });
 
-  it("hides Moodle and Peer cards when TypeScript has no linked evidence", () => {
+  it("shows Moodle and Peer switches as unavailable when TypeScript has no linked evidence", () => {
     renderFlow({
       credentials: [{ ...credential, evidenceAvailability: typescriptAvailability }],
     });
     fireEvent.click(screen.getByRole("button", { name: "Share with Recruiters on SIJIL" }));
     fireEvent.click(screen.getByRole("button", { name: /TypeScript/ }));
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    expect(screen.getByText("Practical Assessment")).toBeTruthy();
+    expect(screen.getByText("Assessment (Practical Task)")).toBeTruthy();
     expect(screen.getByText("GitHub Activity")).toBeTruthy();
-    expect(screen.queryByRole("switch", { name: "Moodle Activity" })).toBeNull();
-    expect(screen.queryByRole("switch", { name: "Peer Review Feedback" })).toBeNull();
+    expect(screen.getByRole("switch", { name: "Moodle Activity" })).toBeDisabled();
+    expect(screen.getByRole("switch", { name: "Peer Review" })).toBeDisabled();
     expect(screen.queryByText("Preparing result…")).toBeNull();
   });
 
@@ -131,13 +131,13 @@ describe("wallet share flow", () => {
     fireEvent.click(screen.getByRole("button", { name: /TypeScript/ }));
     fireEvent.click(screen.getByRole("button", { name: /Python/ }));
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    expect(screen.queryByRole("switch", { name: "Moodle Activity" })).toBeNull();
+    expect(screen.getByRole("switch", { name: "Moodle Activity" })).toBeDisabled();
     fireEvent.change(screen.getByRole("combobox", { name: "Credential" }), { target: { value: "cred-2" } });
     fireEvent.click(screen.getByRole("switch", { name: "Moodle Activity" }));
     fireEvent.change(screen.getByRole("combobox", { name: "Credential" }), { target: { value: "cred-1" } });
     update({ credentials: [{ ...typescript, evidenceAvailability: fullAvailability }, python] });
     expect(screen.getByRole("switch", { name: "Moodle Activity" })).not.toBeChecked();
-    expect(screen.getByRole("switch", { name: "Peer Review Feedback" })).not.toBeChecked();
+    expect(screen.getByRole("switch", { name: "Peer Review" })).not.toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: "Continue to Preview" }));
     fireEvent.click(screen.getByRole("button", { name: "Share with Recruiters" }));
     expect(onShareAll).toHaveBeenCalledWith(expect.objectContaining({

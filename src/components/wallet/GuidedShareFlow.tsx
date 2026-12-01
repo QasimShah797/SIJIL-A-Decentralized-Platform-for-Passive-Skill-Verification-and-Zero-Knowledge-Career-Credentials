@@ -424,6 +424,7 @@ export function GuidedShareFlow({
           skillName={activeCredential.title}
           learnerName={learnerName}
           issuer={activeCredential.issuer}
+          verified={["Verified", "Confirmed", "Anchored"].includes(activeCredential.status)}
           issuedAt={activeCredential.issuedAt}
           selectedFields={selectedFields}
           onChangeFields={setSelectedFields}

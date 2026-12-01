@@ -27,6 +27,7 @@ export interface CredentialDocumentInput {
   issuerDid: string;
   holderDid: string;
   skill: string;
+  skillId?: string;
   evidenceCount: number;
   evidenceHashes?: string[];
   validFrom: string;
@@ -44,6 +45,7 @@ export interface CredentialDocument {
   credentialSubject: {
     id: string;
     skill: string;
+    skillId?: string;
     evidenceCount: number;
     evidenceHashes: string[];
     assessmentCommitment?: AssessmentCommitmentClaim;
@@ -82,6 +84,7 @@ export function buildCredentialDocument(input: CredentialDocumentInput): Canonic
     credentialSubject: {
       id: input.holderDid,
       skill: input.skill,
+      ...(input.skillId ? { skillId: input.skillId } : {}),
       evidenceCount: input.evidenceCount,
       evidenceHashes,
       ...(assessmentCommitment ? { assessmentCommitment } : {}),

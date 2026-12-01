@@ -1,6 +1,7 @@
 import { ZKP_UI_ENABLED } from "@/lib/zkp-ui";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { VerificationBell } from "@/components/zkp/VerificationBell";
+import { AccountSettings } from "@/components/auth/AccountSettings";
 import { useEffect, useState, type ReactNode } from "react";
 import {
   LayoutDashboard,
@@ -477,6 +478,7 @@ export function LearnerWorkspaceShell({
           <div className="ml-auto flex items-center gap-2">
             <ThemeToggle />
             {ZKP_UI_ENABLED && <VerificationBell role="learner" />}
+            <AccountSettings role="learner" />
 
             {isDark && profile && (
               <DropdownMenu>

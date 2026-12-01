@@ -6,6 +6,14 @@ import {
 } from "./evidence-share-availability";
 
 describe("evidence-share-availability", () => {
+  it("makes linked Moodle teacher feedback available as peer review details", () => {
+    const availability = assessEvidenceShareAvailability({
+      teacherFeedback: [{ id: "feedback-1" }],
+    });
+    expect(availability.peer_reviews.present).toBe(true);
+    expect(availability.peer_reviews.privateAllowed).toBe(false);
+  });
+
   it("hides Moodle and Peer for Typescript-like packages", () => {
     const avail = assessEvidenceShareAvailability({
       practicalTask: {

@@ -121,10 +121,10 @@ function parseRating(row: Record<string, unknown>): PeerReview["rating"] {
   const confidence = row.reviewer_confidence;
   const ratingRaw = row.rating;
   const n = Number(
-    typeof confidence === "string" ? confidence : confidence ?? ratingRaw ?? 3,
+    typeof confidence === "string" ? confidence : confidence ?? ratingRaw,
   );
   if (Number.isFinite(n) && n >= 1 && n <= 5) return n as PeerReview["rating"];
-  return 3;
+  return null;
 }
 
 export function rowToReview(row: Record<string, unknown>): PeerReview {
@@ -198,9 +198,14 @@ export function rowToReview(row: Record<string, unknown>): PeerReview {
         ? "Context Verified"
         : imported ? "Context Pending" : "Context Not Verified"),
     contributorVerification:
-      (row.verification_status as string) === "verified" || row.contributor_verification
-        ? "Contributor Verified"
-        : undefined,
+      row.contributor_verification === "Contributor Pending Verification"
+        || row.contributor_verification === "Not a Project Contributor"
+        || row.contributor_verification === "Contributor Verified"
+        ? row.contributor_verification
+        : (row.context_status === "Context Verified"
+          || (row.context_status == null && row.verification_status === "verified"))
+          ? "Contributor Verified"
+          : undefined,
     trustWeight: (row.trust_weight as PeerReview["trustWeight"])
       ?? (Number(row.trust_weight_score) >= 0.85 ? "High Trust" : "Medium Trust"),
     imported,

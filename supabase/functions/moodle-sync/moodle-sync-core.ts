@@ -4,6 +4,7 @@
  */
 
 import { createClient, SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.95.0";
+import { isMoodleGradeRestricted, readMoodleAssignmentGrade } from "../_shared/moodle-assignment-grade.ts";
 import {
   canCreateVerifiedMoodleEvidence,
   extractMoodleAssignmentIntroText,
@@ -166,7 +167,6 @@ async function dbUpsert(
   table: string,
   row: Record<string, unknown>,
   onConflict: string,
-  required = true,
 ): Promise<void> {
   let payload = row;
   let { error } = await admin.from(table).upsert(payload, { onConflict });
@@ -195,8 +195,6 @@ async function dbUpsert(
     code: error.code,
     details: error.details,
   });
-
-  if (!required) return;
 
   throw new MoodleSyncError(
     isMissingTableError(error.message, error.code ?? undefined)
@@ -246,9 +244,9 @@ function normalizeActivityName(name: string): string {
 }
 
 type GradeReportItem = {
+  restricted: boolean;
   grade: number | null;
   gradeMax: number | null;
-  gradeFormatted: string | null;
   feedback: string | null;
   itemName: string;
   raw: Record<string, unknown>;
@@ -262,6 +260,7 @@ async function fetchCourseGradeReport(
   byAssignmentId: Map<number, GradeReportItem>;
   byName: Map<string, GradeReportItem>;
   accessDenied: boolean;
+  items: Record<string, unknown>[];
   failedWsfunction?: string;
 }> {
   const byAssignmentId = new Map<number, GradeReportItem>();
@@ -269,36 +268,27 @@ async function fetchCourseGradeReport(
 
   const ingestGradeItems = (items: Record<string, unknown>[], source: string) => {
     for (const item of items) {
-      const instanceId = Number(item.iteminstance ?? item.itemid ?? 0);
+      const instanceId = Number(item.iteminstance ?? 0);
       const itemName = String(item.itemname ?? item.itemnameformatted ?? "");
       const module = String(item.itemmodule ?? item.itemtype ?? "").toLowerCase();
 
-      const gradeFormattedRaw = item.gradeformatted
-        ? String(item.gradeformatted)
-        : item.gradeformattedraw
-          ? String(item.gradeformattedraw)
-          : null;
-      let grade = parseMoodleGrade(item.grade ?? item.graderaw ?? item.finalgrade);
-      if (grade === null && gradeFormattedRaw) {
-        const match = gradeFormattedRaw.match(/^([\d.]+)/);
-        if (match) grade = parseMoodleGrade(match[1]);
-      }
-      const gradeMax = parseNum(item.grademax ?? item.grademaxformatted);
+      const restricted = isMoodleGradeRestricted(item);
+      const { grade, gradeMax } = readMoodleAssignmentGrade(item);
       const feedbackRaw = item.feedback ?? item.feedbackcontent ?? item.feedbacktext ?? null;
       const feedback = feedbackRaw ? stripHtml(String(feedbackRaw)) : null;
       const parsed: GradeReportItem = {
         grade,
         gradeMax,
-        gradeFormatted: gradeFormattedRaw ?? gradeDisplay(grade, gradeMax),
+        restricted,
         feedback,
         itemName,
-        raw: { ...item, _source: source },
+        raw: restricted ? { gradehidden: true, _source: source } : { ...item, _source: source },
       };
 
       if (module === "assign" && instanceId > 0) {
         byAssignmentId.set(instanceId, parsed);
       }
-      if (itemName) {
+      if (module === "assign" && !(instanceId > 0) && itemName) {
         byName.set(normalizeActivityName(itemName), parsed);
       }
     }
@@ -318,12 +308,7 @@ async function fetchCourseGradeReport(
       moodleUserId,
       error: msg,
     });
-    return {
-      byAssignmentId,
-      byName,
-      accessDenied: false,
-      failedWsfunction: "gradereport_user_get_grade_items",
-    };
+    throw err;
   }
 
   if (!result.ok && byAssignmentId.size === 0) {
@@ -335,13 +320,15 @@ async function fetchCourseGradeReport(
       accessDenied: result.accessDenied,
       error: result.message,
     });
-    return { byAssignmentId, byName, accessDenied: result.accessDenied, failedWsfunction: result.wsfunction };
+    return { byAssignmentId, byName, items: [], accessDenied: result.accessDenied, failedWsfunction: result.wsfunction };
   }
 
+  let items: Record<string, unknown>[] = [];
   if (result.ok) {
-    const items =
-      (result.data as { usergrades?: { gradeitems?: Record<string, unknown>[] }[] })?.usergrades?.[0]
-        ?.gradeitems ?? [];
+    const users = (result.data as { usergrades?: { userid?: number; gradeitems?: Record<string, unknown>[] }[] })?.usergrades ?? [];
+    const userGrades = users.find((row) => Number(row.userid) === moodleUserId)
+      ?? (users.length === 1 && users[0].userid == null ? users[0] : undefined);
+    items = userGrades?.gradeitems ?? [];
     ingestGradeItems(items, "gradereport_user_get_grade_items");
   }
 
@@ -359,7 +346,7 @@ async function fetchCourseGradeReport(
     })),
   });
 
-  return { byAssignmentId, byName, accessDenied: false };
+  return { byAssignmentId, byName, items, accessDenied: false };
 }
 
 export function json(body: unknown, status = 200) {
@@ -438,7 +425,7 @@ export async function callMoodle(
   });
 
   if (!res.ok || data?.exception || data?.errorcode) {
-    const msg = data?.message || data?.debuginfo || "Moodle API request failed";
+    const msg = String(data?.message || data?.debuginfo || "Moodle API request failed");
     const errorcode = String(data?.errorcode ?? "");
 
     logSyncStage("moodle_api_error", {
@@ -621,42 +608,6 @@ function logMoodleIdentitySync(input: {
   };
   logSyncStage("Moodle Identity Sync", payload);
   console.log("Moodle Identity Sync:", JSON.stringify(payload, null, 2));
-}
-
-/** Delete moodle_courses, moodle_assignments, moodle_feedback for one learner before fresh insert. */
-async function purgeLearnerMoodleCourseRecords(
-  admin: SupabaseClient,
-  userId: string,
-): Promise<Pick<MoodleCleanupStats, "moodle_feedback" | "moodle_assignments" | "moodle_courses">> {
-  const deleteCount = (result: { count: number | null; error: { message: string } | null }) => {
-    if (result.error) {
-      logSyncStage("purge_learner_course_records_failed", { error: result.error.message });
-      return 0;
-    }
-    return result.count ?? 0;
-  };
-
-  const feedback = await admin
-    .from("moodle_feedback")
-    .delete({ count: "exact" })
-    .eq("user_id", userId);
-  const assignments = await admin
-    .from("moodle_assignments")
-    .delete({ count: "exact" })
-    .eq("user_id", userId);
-  const courses = await admin
-    .from("moodle_courses")
-    .delete({ count: "exact" })
-    .eq("user_id", userId);
-
-  const stats = {
-    moodle_feedback: deleteCount(feedback),
-    moodle_assignments: deleteCount(assignments),
-    moodle_courses: deleteCount(courses),
-  };
-
-  logSyncStage("purge_learner_course_records_complete", { userId, ...stats });
-  return stats;
 }
 
 export type MoodleCleanupStats = {
@@ -1073,6 +1024,9 @@ async function upsertLmsConnection(
 
     const columnMatch = message.match(/'([^']+)'\s+column/i);
     const missingColumn = columnMatch?.[1];
+    if (missingColumn === "last_synced_at" || missingColumn === "user_id") {
+      throw new MoodleSyncError("DATABASE_INSERT_FAILED", `Required Moodle connection column missing: ${missingColumn}`);
+    }
     if (missingColumn && missingColumn in attempt) {
       delete attempt[missingColumn];
       continue;
@@ -1114,7 +1068,7 @@ export async function findMoodleUserByEmails(emails: string[]): Promise<MoodleUs
     const result = await callMoodle("core_user_get_users", {
       criteria: [{ key: "email", value: email }],
     });
-    const users = result?.users ?? [];
+    const users = Array.isArray(result?.users) ? result.users : [];
     if (users.length > 0) {
       return users[0] as MoodleUser;
     }
@@ -1126,25 +1080,6 @@ function parseNum(v: unknown): number | null {
   if (v === null || v === undefined || v === "") return null;
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
-}
-
-/** Moodle uses -1 when no grade is released yet. */
-function parseMoodleGrade(v: unknown): number | null {
-  if (typeof v === "string") {
-    const trimmed = v.trim();
-    if (!trimmed || trimmed === "—" || trimmed === "-") return null;
-    const fraction = trimmed.match(/^([\d.]+)\s*(?:\/\s*([\d.]+))?$/);
-    if (fraction) return parseMoodleGrade(fraction[1]);
-  }
-  const n = parseNum(v);
-  if (n === null || n < 0) return null;
-  return n;
-}
-
-function parseGradeFromFormatted(value: string | null | undefined): number | null {
-  if (!value?.trim() || value === "—" || value === "-") return null;
-  const match = value.trim().match(/^([\d.]+)/);
-  return match ? parseMoodleGrade(match[1]) : null;
 }
 
 function tsToIso(ts: unknown): string | null {
@@ -1241,30 +1176,19 @@ function extractFromSubmissionStatusResponse(
   const submissionFound = Boolean(lastAttempt);
 
   const feedbackGrade = (response?.feedback as Record<string, unknown> | undefined)?.grade as Record<string, unknown> | undefined;
-  const gradeBlock = (lastAttempt?.grade as Record<string, unknown> | undefined) ?? feedbackGrade;
-  const grade = parseMoodleGrade(
-    gradeBlock?.value
-    ?? gradeBlock?.grade
-    ?? gradeBlock?.graderaw
-    ?? gradeBlock?.rawgrade
-    ?? gradeBlock?.strgrade
-    ?? gradeBlock?.formatted
-    ?? feedbackGrade?.grade
-    ?? feedbackGrade?.graderaw
-    ?? feedbackGrade?.gradeformatted,
-  );
-  const gradeMax = parseNum(
-    gradeBlock?.max
-    ?? gradeBlock?.grademax
-    ?? gradeBlock?.grademaxformatted,
-  );
+  const attemptGrade = lastAttempt?.grade as Record<string, unknown> | undefined;
+  const attemptResult = readMoodleAssignmentGrade(attemptGrade);
+  const feedbackResult = readMoodleAssignmentGrade(feedbackGrade);
+  const grade = attemptResult.grade ?? feedbackResult.grade;
+  const gradeMax = attemptResult.gradeMax ?? feedbackResult.gradeMax;
 
   const feedbackPlugins = (lastAttempt?.feedbackplugins as unknown[]) ?? [];
   const feedbackText = extractFeedbackFromFeedbackPlugins(feedbackPlugins);
   const feedbackFound = Boolean(feedbackText?.trim());
 
   const gradedAt = tsToIso(
-    gradeBlock?.dategraded ?? gradeBlock?.timemodified ?? lastAttempt?.timemodified,
+    attemptGrade?.dategraded ?? attemptGrade?.timemodified
+      ?? feedbackGrade?.dategraded ?? feedbackGrade?.timemodified ?? lastAttempt?.timemodified,
   );
   const submittedAt = tsToIso(
     lastAttempt?.timemodified ?? lastAttempt?.timecreated,
@@ -1604,42 +1528,6 @@ function resolveLinkedSkillId(
   return match?.skill.id ?? null;
 }
 
-async function linkUnmappedLmsEvidenceToSkills(
-  admin: SupabaseClient,
-  userId: string,
-  declaredSkills: Array<{ id: string; name: string }>,
-): Promise<number> {
-  if (declaredSkills.length === 0) return 0;
-
-  const { data: rows, error } = await admin
-    .from("lms_evidence")
-    .select("id, course_name, course_code, text_preview, linked_skill_id")
-    .eq("user_id", userId)
-    .is("linked_skill_id", null);
-
-  if (error || !rows?.length) return 0;
-
-  let linked = 0;
-  for (const row of rows) {
-    const skillId = resolveLinkedSkillId(declaredSkills, {
-      courseName: String(row.course_name ?? ""),
-      courseShortname: String(row.course_code ?? ""),
-      assignmentName: String(row.text_preview ?? ""),
-    });
-    if (!skillId) continue;
-
-    const { error: updateError } = await admin
-      .from("lms_evidence")
-      .update({ linked_skill_id: skillId })
-      .eq("id", row.id)
-      .eq("user_id", userId);
-
-    if (!updateError) linked += 1;
-  }
-
-  return linked;
-}
-
 type CourseModule = { id: number; modname: string; name: string; instance: number | null };
 
 type NormalizedAssignment = {
@@ -1735,7 +1623,7 @@ async function fetchModAssignAssignments(
       id: Number(a.id),
       cmid: a.cmid ? Number(a.cmid) : null,
       name: String(a.name ?? `Assignment ${a.id}`),
-      gradeMax: parseNum(a.grade),
+      gradeMax: readMoodleAssignmentGrade({ max: a.grade }).gradeMax,
       source: "mod_assign_get_assignments" as const,
       raw: a,
     }))
@@ -1854,15 +1742,12 @@ async function fetchCompetencyTags(courseId: number): Promise<string[]> {
 function resolveAssignmentStatus(
   submission: Record<string, unknown> | undefined,
   gradeRow: Record<string, unknown> | undefined,
-  reportItem: GradeReportItem | null | undefined,
   grade: number | null,
   gradeReleased: boolean,
   assignApiAccessDenied: boolean,
 ): string {
   if (grade !== null && gradeReleased) return "Graded";
-  if (reportItem?.grade !== null && reportItem?.grade !== undefined) return "Graded";
-  if (reportItem?.gradeFormatted && reportItem.gradeFormatted !== "—") return "Graded";
-  if (assignApiAccessDenied && grade === null && !reportItem?.grade) return "Grade access denied";
+  if (assignApiAccessDenied && grade === null) return "Grade access denied";
   return submissionStatusLabel(
     String(submission?.status ?? ""),
     String(submission?.gradingstatus ?? gradeRow?.gradingstatus ?? ""),
@@ -2015,15 +1900,9 @@ async function fetchAssignmentSubmissionAndGrade(
 
       if (fallbackGradeRow) {
         gradeRow = { ...fallbackGradeRow, _source: "mod_assign_get_grades" };
-        grade = parseMoodleGrade(
-          fallbackGradeRow.grade
-          ?? fallbackGradeRow.graderaw
-          ?? fallbackGradeRow.rawgrade
-          ?? fallbackGradeRow.strgrade,
-        );
-        if (gradeMax === null) {
-          gradeMax = parseNum(fallbackGradeRow.grademax ?? fallbackGradeRow.grademaxformatted);
-        }
+        const fallback = readMoodleAssignmentGrade(fallbackGradeRow);
+        grade = fallback.grade;
+        gradeMax ??= fallback.gradeMax;
         if (gradedAt === null) gradedAt = tsToIso(fallbackGradeRow.timemodified ?? fallbackGradeRow.timecreated);
       }
 
@@ -2143,6 +2022,7 @@ export type SyncActivitiesResult = {
   completion: number;
   warnings: string[];
   cleanup?: MoodleCleanupStats;
+  evidenceRepair?: Awaited<ReturnType<typeof repairMoodleEvidenceRecords>>;
   debug?: {
     moodleUrl: string;
     userid: number;
@@ -2330,14 +2210,17 @@ async function discoverCoursesWithLearnerGrades(
 
 async function fetchLearnerEnrolledCourses(moodleUserId: number): Promise<EnrolledMoodleCourse[]> {
   const collected = new Map<number, EnrolledMoodleCourse>();
+  let verifiedEnrollment = false;
 
   try {
     const enrolled = await tryCallMoodle("core_enrol_get_users_courses", {
       userid: moodleUserId,
       returnusercount: 0,
     });
-    if (enrolled.ok) rememberCourses(collected, enrolled.data, "core_enrol_get_users_courses");
-    else {
+    if (enrolled.ok && Array.isArray(enrolled.data)) {
+      verifiedEnrollment = true;
+      rememberCourses(collected, enrolled.data, "core_enrol_get_users_courses");
+    } else if (!enrolled.ok) {
       logSyncStage("enrol_courses_unavailable", {
         error: enrolled.message,
         accessDenied: enrolled.accessDenied,
@@ -2347,27 +2230,6 @@ async function fetchLearnerEnrolledCourses(moodleUserId: number): Promise<Enroll
     logSyncStage("enrol_courses_unavailable", {
       error: err instanceof Error ? err.message : String(err),
     });
-  }
-
-  if (collected.size === 0) {
-    for (const classification of ["inprogress", "past", "future"]) {
-      try {
-        const timeline = await tryCallMoodle(
-          "core_course_get_enrolled_courses_by_timeline_classification",
-          { classification, limit: 50, offset: 0, sort: "fullname" },
-        );
-        if (timeline.ok) {
-          const data = timeline.data as { courses?: unknown } | null;
-          rememberCourses(collected, data?.courses ?? timeline.data, `timeline:${classification}`);
-        }
-      } catch (err) {
-        logSyncStage("timeline_courses_unavailable", {
-          classification,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-      if (collected.size > 0) break;
-    }
   }
 
   if (collected.size === 0) {
@@ -2390,6 +2252,9 @@ async function fetchLearnerEnrolledCourses(moodleUserId: number): Promise<Enroll
     }
   }
 
+  if (!verifiedEnrollment && collected.size === 0) {
+    throw new MoodleSyncError("MOODLE_API_UNAVAILABLE", "Could not verify courses for the Moodle learner.");
+  }
   return [...collected.values()];
 }
 
@@ -2434,19 +2299,6 @@ export async function syncLearnerMoodleActivities(
   const now = new Date().toISOString();
   const warnings: string[] = [];
 
-  await upsertLmsConnection(
-    admin,
-    buildLmsConnectionRow({
-      userId,
-      moodleUserId,
-      moodleEmail,
-      institutionEmail,
-      moodleSiteUrl,
-      syncedAt: now,
-      lastVerified: now,
-    }),
-  );
-
   logSyncStage("fetch_enrolled_courses", { moodleUserId, moodleSiteUrl, sijilEmail: authEmail });
   const courses = await fetchLearnerEnrolledCourses(moodleUserId);
 
@@ -2463,7 +2315,7 @@ export async function syncLearnerMoodleActivities(
     moodleEmail,
     courseCount: courses.length,
     courseIds: courses.map((c: { id?: number }) => Number(c.id)),
-    courseNames: courses.map((c: { fullname?: string; shortname?: string; id?: number }) =>
+    courseNames: courses.map((c) =>
       c.fullname || c.shortname || `Course ${c.id}`,
     ),
   });
@@ -2520,7 +2372,7 @@ export async function syncLearnerMoodleActivities(
       let itemAssignDenied = false;
       let failedFunctions: string[] = [];
       let grade: number | null = null;
-      let gradeMax = assign.gradeMax ?? parseNum(assign.raw.grade) ?? null;
+      let gradeMax = assign.gradeMax ?? readMoodleAssignmentGrade({ max: assign.raw.grade }).gradeMax;
       let feedbackText: string | null = null;
       let gradedAt: string | null = null;
       let submittedAt: string | null = null;
@@ -2546,42 +2398,25 @@ export async function syncLearnerMoodleActivities(
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         warnings.push(`Submission status unavailable for "${name}": ${msg}`);
-        logSyncStage("assignment_submission_fetch_skipped", { assignmentId, courseId, error: msg });
+        logSyncStage("assignment_submission_fetch_failed", { assignmentId, courseId, error: msg });
+        throw err;
       }
 
-      // gradereport_user_get_grade_items — fallback only when lastattempt has no grade
-      if (grade === null && reportItem?.grade !== null && reportItem?.grade !== undefined) {
-        grade = reportItem.grade;
-      } else if (
-        grade === null &&
-        reportItem?.gradeFormatted &&
-        reportItem.gradeFormatted !== "—"
-      ) {
-        const match = reportItem.gradeFormatted.match(/^([\d.]+)/);
-        if (match) grade = parseMoodleGrade(match[1]);
-      }
-      if (gradeMax === null && reportItem?.gradeMax !== null) {
-        gradeMax = reportItem.gradeMax;
-      }
-      if (grade === null && reportItem?.gradeFormatted) {
-        grade = parseGradeFromFormatted(reportItem.gradeFormatted);
-      }
-
-      const gradeReleased =
-        grade !== null ||
-        String(submission?.gradingstatus ?? gradeRow?.gradingstatus ?? "").toLowerCase() === "graded";
-
-      const assignApisDenied = courseAssignApiDenied || itemAssignDenied;
-      const submissionStatus = resolveAssignmentStatus(
-        submission,
-        gradeRow,
-        grade !== null ? null : reportItem,
-        grade,
-        gradeReleased,
-        assignApisDenied && grade === null,
+      const feedbackGrade = (submissionStatusPayload?.feedback as Record<string, unknown> | undefined)?.grade as Record<string, unknown> | undefined;
+      const restricted = Boolean(reportItem?.restricted)
+        || [submissionStatusPayload, lastAttemptPayload, submission, gradeRow, feedbackGrade].some(isMoodleGradeRestricted);
+      grade = restricted ? null : grade ?? reportItem?.grade ?? null;
+      gradeMax ??= reportItem?.gradeMax ?? null;
+      const gradeReleased = !restricted && (grade !== null
+        || String(submission?.gradingstatus ?? gradeRow?.gradingstatus ?? "").toLowerCase() === "graded");
+      const assignApisDenied = courseAssignApiDenied || itemAssignDenied || gradeReport.accessDenied;
+      const submissionStatus = restricted ? "Grade not released" : resolveAssignmentStatus(
+        submission, gradeRow, grade, gradeReleased, assignApisDenied,
       );
 
-      let statusFeedback: Awaited<ReturnType<typeof resolveTeacherFeedback>> = feedbackText?.trim()
+      let statusFeedback: Awaited<ReturnType<typeof resolveTeacherFeedback>> = restricted
+        ? { text: null, graderId: null, detectedPlugin: null, source: null, rawDebug: null }
+        : feedbackText?.trim()
         ? {
           text: feedbackText.trim(),
           graderId: gradeRow?.grader ? Number(gradeRow.grader) : null,
@@ -2600,7 +2435,7 @@ export async function syncLearnerMoodleActivities(
           submissionStatusPayload,
         );
 
-      if (!statusFeedback.text?.trim() && reportItem?.feedback?.trim()) {
+      if (!restricted && !statusFeedback.text?.trim() && reportItem?.feedback?.trim()) {
         statusFeedback = {
           ...statusFeedback,
           text: reportItem.feedback,
@@ -2609,11 +2444,7 @@ export async function syncLearnerMoodleActivities(
       }
 
       const { submissionText, submissionFiles } = extractStudentSubmission(submission);
-      const gradeFormatted = grade !== null
-        ? gradeDisplay(grade, gradeMax)
-        : (reportItem?.gradeFormatted && reportItem.gradeFormatted !== "—"
-          ? reportItem.gradeFormatted
-          : gradeDisplay(null, gradeMax));
+      const gradeFormatted = gradeDisplay(grade, gradeMax);
 
       if (grade === null && submissionStatus === "Submitted") {
         warnings.push(`Grade not released yet for "${name}" in ${courseName}`);
@@ -2629,9 +2460,9 @@ export async function syncLearnerMoodleActivities(
         courseCompletionStatus,
         competencyTags,
         assign,
-        submission,
-        gradeRow,
-        reportItem,
+        submission: restricted ? undefined : submission,
+        gradeRow: restricted ? undefined : gradeRow,
+        reportItem: restricted ? null : reportItem,
         submissionStatus,
         grade,
         gradeMax,
@@ -2640,44 +2471,29 @@ export async function syncLearnerMoodleActivities(
         statusFeedback,
         submissionText,
         submissionFiles,
-        gradedAt: gradedAt ?? tsToIso(gradeRow?.timemodified ?? gradeRow?.timecreated),
+        gradedAt: gradeReleased ? gradedAt ?? tsToIso(gradeRow?.timemodified ?? gradeRow?.timecreated) : null,
         submittedAt: submittedAt ?? tsToIso(submission?.timemodified ?? submission?.timecreated),
         failedFunctions,
-        lastAttempt: lastAttemptPayload,
-        submissionStatusResponse: submissionStatusPayload,
+        lastAttempt: restricted ? null : lastAttemptPayload,
+        submissionStatusResponse: restricted ? null : submissionStatusPayload,
       });
     }
 
-    try {
-      const reportResult = await tryCallMoodle("gradereport_user_get_grade_items", {
-        userid: moodleUserId,
-        courseid: courseId,
+    for (const item of gradeReport.items) {
+      if (String(item.itemmodule ?? "").toLowerCase() === "assign") continue;
+      const itemId = Number(item.id ?? item.itemid);
+      if (!itemId) continue;
+      const { grade, gradeMax } = readMoodleAssignmentGrade(item);
+      pendingGradeItems.push({
+        courseId,
+        itemId,
+        itemName: String(item.itemname ?? "Grade item"),
+        itemType: String(item.itemmodule ?? item.itemtype ?? "") || null,
+        grade,
+        gradeMax,
+        gradeFormatted: gradeDisplay(grade, gradeMax),
+        raw: isMoodleGradeRestricted(item) ? { gradehidden: true } : item,
       });
-      if (reportResult.ok) {
-        const items =
-          (reportResult.data as { usergrades?: { gradeitems?: Record<string, unknown>[] }[] })?.usergrades?.[0]
-            ?.gradeitems ?? [];
-        for (const item of items) {
-          if (String(item.itemmodule ?? "") === "assign") continue;
-          const itemId = Number(item.id ?? item.itemid);
-          if (!itemId) continue;
-          const itemGrade = parseMoodleGrade(item.grade ?? item.gradeformatted);
-          const itemMax = parseNum(item.grademax);
-          pendingGradeItems.push({
-            courseId,
-            itemId,
-            itemName: String(item.itemname ?? "Grade item"),
-            itemType: String(item.itemmodule ?? item.itemtype ?? "") || null,
-            grade: itemGrade,
-            gradeMax: itemMax,
-            gradeFormatted: item.gradeformatted ? String(item.gradeformatted) : gradeDisplay(itemGrade, itemMax),
-            raw: item,
-          });
-        }
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      logSyncStage("grade_report_enrichment_unavailable", { courseId, courseName, error: msg });
     }
   }
 
@@ -2690,19 +2506,7 @@ export async function syncLearnerMoodleActivities(
     pendingGradeItems: pendingGradeItems.length,
   });
 
-  // An empty enrolment response must not delete a previous successful import.
-  const courseRecordCleanup = courses.length > 0
-    ? await purgeLearnerMoodleCourseRecords(admin, userId)
-    : { moodle_feedback: 0, moodle_assignments: 0, moodle_courses: 0 };
-  const cleanupStats: MoodleCleanupStats = {
-    ...emptyCleanupStats(),
-    ...courseRecordCleanup,
-  };
-
-  const syncedCourseIds = new Set<number>();
-  const syncedAssignmentIds = new Set<number>();
-  const syncedGradeKeys = new Set<string>();
-  const syncedEvidenceHashes = new Set<string>();
+  const cleanupStats = emptyCleanupStats();
   let feedbackCount = 0;
   let gradeItemCount = 0;
 
@@ -2731,13 +2535,13 @@ export async function syncLearnerMoodleActivities(
       },
       "user_id,moodle_course_id",
     );
-    syncedCourseIds.add(courseId);
   }
 
-  const { data: declaredSkillsRows } = await admin
+  const { data: declaredSkillsRows, error: skillsError } = await admin
     .from("declared_skills")
     .select("id, name")
     .eq("user_id", userId);
+  if (skillsError) throw new MoodleSyncError("DATABASE_INSERT_FAILED", skillsError.message);
   const declaredSkills = (declaredSkillsRows ?? []).map((row) => ({
     id: String(row.id),
     name: String(row.name ?? ""),
@@ -2786,20 +2590,20 @@ export async function syncLearnerMoodleActivities(
         moodle_course_id: courseId,
         moodle_assignment_id: assignmentId,
         moodle_site_url: moodleSiteUrl,
-        moodle_cmid: cmid,
+        ...(cmid !== null ? { moodle_cmid: cmid } : {}),
         name,
         module_type: moduleType,
         submission_status: submissionStatus,
         grade,
         grade_max: gradeMax,
         grade_formatted: gradeFormatted,
-        feedback: statusFeedback.text?.trim() || null,
+        ...(statusFeedback.text?.trim() ? { feedback: statusFeedback.text.trim() } : {}),
         graded_at: gradedAt,
-        submitted_at: submittedAt,
+        ...(submittedAt ? { submitted_at: submittedAt } : {}),
         grade_released: grade !== null ? true : gradeReleased,
-        submission_text: submissionText,
-        submission_files: submissionFiles,
-        competency_tags: competencyTags.length ? competencyTags : null,
+        ...(submissionText ? { submission_text: submissionText } : {}),
+        ...(submissionFiles?.length ? { submission_files: submissionFiles } : {}),
+        ...(competencyTags.length ? { competency_tags: competencyTags } : {}),
         raw: {
           source: assign.source,
           assign: assign.raw,
@@ -2824,7 +2628,6 @@ export async function syncLearnerMoodleActivities(
       },
       "user_id,moodle_assignment_id",
     );
-    syncedAssignmentIds.add(assignmentId);
 
     if (statusFeedback.text?.trim()) {
       await dbUpsert(
@@ -2850,17 +2653,9 @@ export async function syncLearnerMoodleActivities(
         "user_id,moodle_assignment_id",
       );
       feedbackCount += 1;
-    } else {
-      await admin
-        .from("moodle_feedback")
-        .delete()
-        .eq("user_id", userId)
-        .eq("moodle_assignment_id", assignmentId)
-        .eq("moodle_site_url", moodleSiteUrl);
     }
 
     const hash = evidenceHash(userId, courseId, assignmentId);
-    syncedEvidenceHashes.add(hash);
     const linkedIntro = extractMoodleAssignmentIntroText({
       assign: assign.raw,
       modAssign: assign.raw?.modAssign ?? null,
@@ -2898,7 +2693,6 @@ export async function syncLearnerMoodleActivities(
           grade: grade !== null ? gradeFormatted : null,
           completion_status: courseCompletionStatus ?? submissionStatus,
           evidence_hash: hash,
-          linked_skill_id: linkedSkillId,
           raw: {
             courseId,
             assignmentId,
@@ -2916,12 +2710,16 @@ export async function syncLearnerMoodleActivities(
       )
       .select("id");
 
-    if (lmsErr) {
-      warnings.push(`lms_evidence save skipped for "${name}": ${lmsErr.message}`);
-      logSyncStage("lms_evidence_upsert_skipped", { assignmentId, error: lmsErr.message });
-    }
+    if (lmsErr) throw new MoodleSyncError("DATABASE_INSERT_FAILED", "Failed to save Moodle evidence: " + lmsErr.message);
 
     const lmsEvidenceId = lmsRows?.[0]?.id ?? null;
+    if (!lmsEvidenceId) throw new MoodleSyncError("DATABASE_INSERT_FAILED", "Moodle evidence upsert did not return an ID.");
+    if (linkedSkillId) {
+      const { error: linkError } = await admin.from("lms_evidence")
+        .update({ linked_skill_id: linkedSkillId })
+        .eq("id", lmsEvidenceId).eq("user_id", userId).is("linked_skill_id", null);
+      if (linkError) throw new MoodleSyncError("DATABASE_INSERT_FAILED", linkError.message);
+    }
 
     await dbUpsert(
       admin,
@@ -2938,13 +2736,12 @@ export async function syncLearnerMoodleActivities(
         grade: grade !== null ? String(grade) : null,
         grade_max: gradeMax !== null ? String(gradeMax) : null,
         submission_status: submissionStatus,
-        feedback_preview: statusFeedback.text,
+        ...(statusFeedback.text ? { feedback_preview: statusFeedback.text } : {}),
         lms_evidence_id: lmsEvidenceId,
         imported_at: now,
         updated_at: now,
       },
       "user_id,moodle_assignment_id",
-      false,
     );
 
     const assignmentIntro = extractMoodleAssignmentIntroText({
@@ -3011,18 +2808,18 @@ export async function syncLearnerMoodleActivities(
         updated_at: now,
       },
       "user_id,moodle_course_id,item_id",
-      false,
     );
-    syncedGradeKeys.add(`${item.courseId}:${item.itemId}`);
     if (item.grade !== null) gradeItemCount += 1;
   }
 
-  const evidenceRepair = await repairMoodleEvidenceRecords(admin, userId);
+  const evidenceRepair = await repairMoodleEvidenceRecords(admin, userId, {
+    assignmentIds: new Set(pendingAssignments.map(({ assign }) => assign.id)),
+    moodleSiteUrl,
+  });
   logSyncStage("moodle_evidence_repair", evidenceRepair);
   console.log("[moodle-evidence] Repair summary:", JSON.stringify(evidenceRepair));
 
-  await linkUnmappedLmsEvidenceToSkills(admin, userId, declaredSkills);
-
+  const completedAt = new Date().toISOString();
   await upsertLmsConnection(
     admin,
     buildLmsConnectionRow({
@@ -3031,8 +2828,8 @@ export async function syncLearnerMoodleActivities(
       moodleEmail,
       institutionEmail,
       moodleSiteUrl,
-      syncedAt: now,
-      lastVerified: now,
+      syncedAt: completedAt,
+      lastVerified: completedAt,
     }),
   );
 

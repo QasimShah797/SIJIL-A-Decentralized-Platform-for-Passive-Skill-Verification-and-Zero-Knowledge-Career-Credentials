@@ -489,15 +489,13 @@ export async function upsertMoodleAssignmentEvidenceRecord(
 
   const { data: existing, error: existingError } = await admin
     .from("evidence_records")
-    .select("id, status")
+    .select("id, status, mapped_skill_id, metadata")
     .eq("user_id", params.userId)
     .eq("external_id", externalId)
     .eq("source", "LMS")
     .maybeSingle();
 
-  if (existingError) {
-    console.error("[moodle-repair] existing lookup failed:", existingError.message);
-  }
+  if (existingError) throw new Error(`Could not read Moodle evidence: ${existingError.message}`);
 
   // Preserve historical verified rows — do not silently downgrade or remap on failed re-eval.
   if (existing?.id && String(existing.status) === "verified" && !eligibleVerified) {
@@ -517,7 +515,11 @@ export async function upsertMoodleAssignmentEvidenceRecord(
   }
 
   const now = params.syncedAt ?? new Date().toISOString();
-  const metadata = buildLmsEvidenceMetadata(params);
+  const existingMetadata = (existing?.metadata ?? {}) as Record<string, unknown>;
+  const metadata = { ...existingMetadata, ...buildLmsEvidenceMetadata(params) };
+  if (!params.teacherFeedback && typeof existingMetadata.teacher_feedback === "string") {
+    metadata.teacher_feedback = existingMetadata.teacher_feedback;
+  }
   const status = eligibleVerified ? "verified" : "pending";
 
   const corePayload = {
@@ -526,8 +528,10 @@ export async function upsertMoodleAssignmentEvidenceRecord(
     external_id: externalId,
     status,
     description: params.assignmentName,
-    suggested_skill_name: params.skill.name,
-    mapped_skill_id: params.skill.id,
+    ...(existing?.mapped_skill_id ? {} : {
+      suggested_skill_name: params.skill.name,
+      mapped_skill_id: params.skill.id,
+    }),
     metadata,
     repository_name: params.assignmentName,
     repository_url: params.moodleSiteUrl,
@@ -547,10 +551,8 @@ export async function upsertMoodleAssignmentEvidenceRecord(
       .select("id")
       .maybeSingle();
 
-    if (updateError) {
-      console.error("[moodle-repair] evidence_records update failed:", updateError.message, corePayload);
-      logMoodleRepair(params.assignmentName, params.skill.name, null);
-      return { evidenceRecordId: null, created: false, updated: false };
+    if (updateError || !updatedRow?.id) {
+      throw new Error(`Could not update Moodle evidence: ${updateError?.message ?? "row missing"}`);
     }
 
     evidenceRecordId = updatedRow?.id ? String(updatedRow.id) : evidenceRecordId;
@@ -562,10 +564,8 @@ export async function upsertMoodleAssignmentEvidenceRecord(
       .select("id")
       .maybeSingle();
 
-    if (insertError) {
-      console.error("[moodle-repair] evidence_records insert failed:", insertError.message, corePayload);
-      logMoodleRepair(params.assignmentName, params.skill.name, null);
-      return { evidenceRecordId: null, created: false, updated: false };
+    if (insertError || !insertedRow?.id) {
+      throw new Error(`Could not insert Moodle evidence: ${insertError?.message ?? "row missing"}`);
     }
 
     evidenceRecordId = insertedRow?.id ? String(insertedRow.id) : null;
@@ -578,16 +578,14 @@ export async function upsertMoodleAssignmentEvidenceRecord(
       .upsert(
         {
           user_id: params.userId,
-          skill_id: params.skill.id,
+          skill_id: existing?.mapped_skill_id ?? params.skill.id,
           evidence_record_id: evidenceRecordId,
           linked_at: now,
         },
-        { onConflict: "skill_id,evidence_record_id" },
+        { onConflict: "skill_id,evidence_record_id", ignoreDuplicates: true },
       );
 
-    if (linkError) {
-      console.warn("[moodle-repair] skill_evidence_links upsert failed:", linkError.message);
-    }
+    if (linkError) throw new Error(`Could not link Moodle evidence: ${linkError.message}`);
   }
 
   logMoodleRepair(params.assignmentName, params.skill.name, evidenceRecordId);
@@ -597,6 +595,7 @@ export async function upsertMoodleAssignmentEvidenceRecord(
 export async function repairMoodleEvidenceRecords(
   admin: SupabaseClient,
   userId: string,
+  scope?: { assignmentIds: ReadonlySet<number>; moodleSiteUrl: string },
 ): Promise<MoodleEvidenceRepairResult> {
   console.log("[moodle-repair] starting repair for user:", userId);
 
@@ -606,8 +605,7 @@ export async function repairMoodleEvidenceRecords(
   let skillLinksCreated = 0;
   let unmatchedAssignments = 0;
 
-  const [{ data: skillsRows }, { data: courseRows }, { data: assignmentRows }, { data: feedbackRows }] =
-    await Promise.all([
+  const responses = await Promise.all([
       admin.from("declared_skills").select("id, name").eq("user_id", userId),
       admin.from("moodle_courses").select("moodle_course_id, fullname, shortname, moodle_site_url").eq("user_id", userId),
       admin.from("moodle_assignments").select(
@@ -615,6 +613,9 @@ export async function repairMoodleEvidenceRecords(
       ).eq("user_id", userId),
       admin.from("moodle_feedback").select("moodle_assignment_id, feedback_text").eq("user_id", userId),
     ]);
+  const failed = responses.find(({ error }) => error);
+  if (failed?.error) throw new Error(`Could not read Moodle repair records: ${failed.error.message}`);
+  const [{ data: skillsRows }, { data: courseRows }, { data: assignmentRows }, { data: feedbackRows }] = responses;
 
   const skills = (skillsRows ?? []).map((row) => ({
     id: String(row.id),
@@ -637,7 +638,9 @@ export async function repairMoodleEvidenceRecords(
     if (assignmentId && text) feedbackByAssignment.set(assignmentId, text);
   }
 
-  const assignments = assignmentRows ?? [];
+  const assignments = (assignmentRows ?? []).filter((row) =>
+    !scope || (scope.assignmentIds.has(Number(row.moodle_assignment_id)) && row.moodle_site_url === scope.moodleSiteUrl)
+  );
   console.log("[moodle-repair] assignments found:", assignments.length);
   logs.push(`Moodle assignments found: ${assignments.length}`);
 

@@ -5,7 +5,7 @@ import { fetchInvitations, fetchPeerReviews } from "@/lib/db/peer-reviews";
 import { fetchProjectsFromDb } from "@/lib/db/projects";
 import { isApiEnabled } from "@/services/api/client";
 import { getPeerReviewProjectsApi, getPeerReviewsApi } from "@/services/api/peer-review.api";
-import { loadPeerReviewPageData, type PeerReviewProject } from "@/lib/db/peer-review-page";
+import { buildContributorRows, loadPeerReviewPageData, type PeerReviewProject } from "@/lib/db/peer-review-page";
 
 vi.mock("@/integrations/supabase/client", () => ({
   supabase: {
@@ -72,6 +72,20 @@ describe("peer-review page merge", () => {
     vi.mocked(fetchInvitations).mockResolvedValue([]);
     vi.mocked(fetchProjectsFromDb).mockResolvedValue([project("local-project")] as never);
     vi.mocked(isApiEnabled).mockReturnValue(true);
+  });
+
+  it("matches prior feedback by repository and contributor instead of overlapping names", () => {
+    const selected = {
+      ...project("gh-1"),
+      name: "portfolio",
+      contributors: [{ id: "ada", name: "Ada", handle: "ada", role: "Project Collaborator" as const }],
+    };
+    const foreign = { ...review("foreign"), reviewerName: "Ada", projectId: "gh-2", projectName: "portfolio" };
+    const similar = { ...review("similar"), reviewerName: "Adaline", projectId: "gh-1" };
+    const matching = { ...review("matching"), reviewerName: "@ada", projectId: "gh-1" };
+
+    expect(buildContributorRows(selected, [foreign, similar], [], [])[0].status).toBe("Review Pending");
+    expect(buildContributorRows(selected, [foreign, similar, matching], [], [])[0].reviewId).toBe("matching");
   });
 
   it("merges API and local reviews by id and keeps local reviews the API omitted", async () => {

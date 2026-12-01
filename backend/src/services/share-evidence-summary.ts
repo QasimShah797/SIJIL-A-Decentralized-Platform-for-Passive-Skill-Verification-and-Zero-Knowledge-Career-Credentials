@@ -87,7 +87,7 @@ export function assessEvidenceShareAvailability(
   const lmsPrivate = assignments.length > 0;
 
   const peers = peerReviewCandidates(record);
-  const peerPresent = peers.length > 0;
+  const peerPresent = peers.length > 0 || asList(record.evidencePackage.teacherFeedback).length > 0;
 
   return {
     practical_task_result: {
@@ -113,7 +113,7 @@ export function assessEvidenceShareAvailability(
     },
     peer_reviews: {
       present: peerPresent,
-      privateAllowed: peerPresent,
+      privateAllowed: peers.length > 0,
       privateBlockedReason: null,
     },
   };
@@ -261,10 +261,10 @@ export function summarizeLmsDetails(record: WalletCompetencyRecordView): Record<
 }
 
 export function summarizePeerDetails(record: WalletCompetencyRecordView): Record<string, unknown> | undefined {
-  const list = peerReviewCandidates(record);
-  if (list.length === 0) return undefined;
+  const reviewCount = peerReviewCandidates(record).length + asList(record.evidencePackage.teacherFeedback).length;
+  if (reviewCount === 0) return undefined;
   return {
-    reviewCount: list.length,
+    reviewCount,
     feedbackShared: false,
     summary: "Peer reviews on file",
   };

@@ -18,6 +18,7 @@ import AdminLogin from "./pages/login/AdminLogin";
 import AdminIntegrations from "./pages/admin/Integrations";
 import LearnerLogin from "./pages/login/LearnerLogin";
 import LearnerSignup from "./pages/signup/LearnerSignup";
+import RecruiterRegistration from "./pages/signup/RecruiterRegistration";
 import LearnerVerifyEmail from "./pages/signup/LearnerVerifyEmail";
 import LearnerDashboard from "./pages/learner/Dashboard";
 import CompleteProfile from "./pages/learner/CompleteProfile";
@@ -95,6 +96,7 @@ const App = () => (
 
           <Route path="/login/learner" element={<LearnerLogin />} />
           <Route path="/signup/learner" element={<LearnerSignup />} />
+          <Route path="/signup/recruiter" element={<RecruiterRegistration />} />
           <Route path="/signup/learner/verify-email" element={<LearnerVerifyEmail />} />
           <Route path="/login/recruiter" element={<RecruiterLogin />} />
           <Route path="/login/admin" element={<AdminLogin />} />

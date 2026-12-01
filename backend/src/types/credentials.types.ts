@@ -20,6 +20,7 @@ export interface CredentialRow {
   credential_hash?: string | null;
   revoked_at?: string | null;
   revocation_reason?: string | null;
+  erased_uri_hash?: string | null;
   anchor_status?: string;
   anchor_tx_id?: string | null;
   anchored_at?: string | null;

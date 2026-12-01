@@ -48,3 +48,8 @@ node_modules/
 .env
 .env.*
 !.env.example
+
+# Local browser sessions and verification exports
+/.peer-workflow-preview/
+/artifacts/
+/chapter-4-audit/

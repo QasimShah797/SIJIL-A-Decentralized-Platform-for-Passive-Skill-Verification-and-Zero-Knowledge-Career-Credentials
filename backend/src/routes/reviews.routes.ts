@@ -5,6 +5,7 @@ import { Router } from "express";
 import { asyncHandler } from "../utils/asyncHandler";
 import { authMiddleware } from "../middleware/auth.middleware";
 import { requireLearner } from "../middleware/role.middleware";
+import { rateLimit } from "../middleware/rateLimit.middleware";
 import {
   importExternalReviews,
   getEvidenceReviews,
@@ -17,7 +18,7 @@ import {
 const router = Router();
 
 router.get("/request/:token", asyncHandler(getReviewRequestByToken));
-router.post("/submit/:token", asyncHandler(submitReviewByToken));
+router.post("/submit/:token", rateLimit({ windowMs: 60_000, max: 10 }), asyncHandler(submitReviewByToken));
 
 router.use(authMiddleware, requireLearner);
 

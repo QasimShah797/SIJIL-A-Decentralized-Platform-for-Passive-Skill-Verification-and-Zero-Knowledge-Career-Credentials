@@ -9,6 +9,7 @@ import {
   resolveShareFieldsForModes,
   sanitizeEvidenceModesForRecord,
   summarizeGithubDetails,
+  summarizePeerDetails,
   type EvidenceModes,
 } from "./share-evidence-summary";
 import type { WalletCompetencyRecordView } from "../types/wallet.types";
@@ -112,6 +113,16 @@ describe("resolveShareFieldsForModes", () => {
 });
 
 describe("evidence share availability", () => {
+  it("allows sharing the count of linked Moodle feedback without exposing its text", () => {
+    const record = recordFor("Java", { teacherFeedback: [{ id: "feedback-1", feedback_text: "Private feedback" }] });
+    const availability = assessEvidenceShareAvailability(record).peer_reviews;
+    assert.equal(availability.present, true);
+    assert.equal(availability.privateAllowed, false);
+    assert.deepEqual(summarizePeerDetails(record), {
+      reviewCount: 1, feedbackShared: false, summary: "Peer reviews on file",
+    });
+  });
+
   it("marks Typescript without Moodle/Peer as absent", () => {
     const typescript = recordFor("Typescript", {
       github: {

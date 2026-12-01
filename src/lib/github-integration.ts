@@ -209,7 +209,9 @@ export async function syncGitHubPortfolio(
   try {
     const session = await supabase.auth.getSession();
     if (session.data.session?.user.id) {
-      await syncSkillEvidenceStatusApi();
+      await syncSkillEvidenceStatusApi().catch(() => undefined);
+      const { importExternalReviewsApi } = await import("@/services/api/reviews.api");
+      await importExternalReviewsApi();
     }
   } catch {
     // Status sync should not block portfolio sync.

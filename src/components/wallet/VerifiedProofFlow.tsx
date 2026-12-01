@@ -28,7 +28,6 @@ import { useDeclaredSkills } from "@/hooks/useLearnerData";
 import { useSsiIdentity } from "@/hooks/useSsiIdentity";
 import { issueCredentialForSkill, type CredentialView } from "@/lib/db/credentials";
 import { buildAllValidationSummaries, type ValidationSummary } from "@/lib/db/validation";
-import { ApiUnavailableError, apiRequest } from "@/services/api/client";
 import "./verified-proof-flow.css";
 
 export type ProofStatus = "issued" | "eligible" | "pending";
@@ -56,20 +55,11 @@ const REVIEW_NOTE =
   "Peer reviews are optional. SIJIL checks the required evidence before issuing a credential.";
 
 export function proofStatusForSkill(
-  summary: { skill: string; pipelineStage: string },
-  credentials: { skill: string; name: string }[],
+  summary: Pick<ValidationSummary, "credentialId" | "canIssue">,
 ): ProofStatus {
-  const issued = credentials.some((credential) => credential.skill === summary.skill || credential.name === summary.skill);
-  if (issued) return "issued";
-  if (summary.pipelineStage === "wallet_ready" || summary.pipelineStage === "in_wallet") return "eligible";
+  if (summary.credentialId) return "issued";
+  if (summary.canIssue) return "eligible";
   return "pending";
-}
-
-function matchingCredential<T extends { skill: string; name: string }>(
-  credentials: T[],
-  skill: string,
-): T | undefined {
-  return credentials.find((credential) => credential.skill === skill || credential.name === skill);
 }
 
 function countRows(rows: ValidationSummary["rows"], matcher: (type: string) => boolean): number {
@@ -80,23 +70,23 @@ export function toProofItem(
   summary: ValidationSummary,
   credentials: { skill: string; name: string; validFrom?: string; id?: string }[],
 ): ProofItem {
-  const matched = matchingCredential(credentials, summary.skill);
+  const matched = summary.credentialId ? credentials.find((credential) => credential.id === summary.credentialId) : undefined;
   const githubCount = countRows(summary.rows, (type) => type.includes("github") || type.includes("repo"));
   const lmsCount = countRows(summary.rows, (type) => type.includes("moodle") || type.includes("lms") || type.includes("course"));
   const taskCount = countRows(summary.rows, (type) => type.includes("practical") || type.includes("task") || type.includes("assessment"));
   return {
     skillId: summary.skillId,
     skill: summary.skill,
-    status: proofStatusForSkill(summary, credentials),
+    status: proofStatusForSkill(summary),
     stageLabel: summary.currentStageLabel,
     evidence: summary.evidence,
     institution: "SIJIL",
-    nextStep: summary.nextStep,
+    nextStep: summary.issuanceReason ?? (summary.canIssue ? summary.nextStep : "Wallet could not check issuance readiness. Reopen Get Verified Proof to try again."),
     sources: summary.sources,
     result: summary.result,
     pipelineStage: summary.pipelineStage,
     issuedAt: matched?.validFrom ?? null,
-    credentialId: matched?.id ?? null,
+    credentialId: summary.credentialId ?? null,
     githubCount: githubCount || (summary.sources.some((source) => /github/i.test(source)) ? 1 : 0),
     lmsCount: lmsCount || (summary.sources.some((source) => /moodle|lms/i.test(source)) ? 1 : 0),
     taskCount: taskCount || (summary.assessmentCompleted || summary.sources.some((source) => /practical|task/i.test(source)) ? 1 : 0),
@@ -118,41 +108,6 @@ function shortDid(did: string): string {
   return `${did.slice(0, 12)}...${did.slice(-6)}`;
 }
 
-function slugSkill(name: string): string {
-  return name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 12) || "skill";
-}
-
-function previewCredentialId(skill: string, skillId: string, credentialId?: string | null): string {
-  if (credentialId) {
-    const raw = credentialId.replace(/^https?:\/\//, "");
-    if (raw.length > 28) return `${raw.slice(0, 18)}...${raw.slice(-4)}`;
-    return raw;
-  }
-  const clean = skillId.replace(/[^a-zA-Z0-9]/g, "");
-  const hint = clean.length > 8 ? `${clean.slice(0, 4)}...${clean.slice(-4)}` : clean || "0000";
-  return `cred:${slugSkill(skill)}:${hint}`;
-}
-
-function friendlySources(sources: string[]): string {
-  if (!sources.length || sources.includes("No evidence yet")) {
-    return "GitHub, Moodle (LMS), Practical Task";
-  }
-  const mapped = sources.map((source) => {
-    const lower = source.toLowerCase();
-    if (lower.includes("github")) return "GitHub";
-    if (lower.includes("moodle") || lower.includes("lms")) return "Moodle (LMS)";
-    if (lower.includes("practical") || lower.includes("task") || lower.includes("assessment")) return "Practical Task";
-    if (lower.includes("upload")) return "Upload";
-    return source;
-  });
-  return [...new Set(mapped)].join(", ");
-}
-
-function sourceCount(sources: string[]): number {
-  if (!sources.length || sources.includes("No evidence yet")) return 3;
-  return Math.max(1, new Set(friendlySources(sources).split(", ")).size);
-}
-
 export function VerifiedProofGuide({
   items,
   loading,
@@ -163,6 +118,7 @@ export function VerifiedProofGuide({
   onIssue,
   identityUnlocked,
   onUnlock,
+  initialSkillId,
 }: {
   items: ProofItem[];
   loading: boolean;
@@ -173,17 +129,18 @@ export function VerifiedProofGuide({
   onIssue: (skillId: string) => Promise<CredentialView | null>;
   identityUnlocked: boolean;
   onUnlock?: (password: string) => Promise<void>;
+  initialSkillId?: string | null;
 }) {
   const navigate = useNavigate();
   const [step, setStep] = useState<Step>("choose");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(initialSkillId ?? null);
   const [issuing, setIssuing] = useState(false);
   const [showUnlock, setShowUnlock] = useState(false);
   const [password, setPassword] = useState("");
   const [unlocking, setUnlocking] = useState(false);
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [issued, setIssued] = useState<{ name: string; issuer: string; skillId: string } | null>(null);
+  const [issued, setIssued] = useState<{ name: string; skillId: string } | null>(null);
 
   const selected = items.find((item) => item.skillId === selectedId) ?? null;
   const progress = step === "success" ? 3 : step === "confirm" ? 2 : step === "review" ? 1 : 0;
@@ -205,7 +162,7 @@ export function VerifiedProofGuide({
         setError("SIJIL did not return a credential. Check your achievements before requesting it again.");
         return;
       }
-      setIssued({ name: selected.skill, issuer: created.issuer || "SIJIL", skillId: selected.skillId });
+      setIssued({ name: selected.skill, skillId: selected.skillId });
       setStep("success");
     } catch (issueError) {
       setError(issueError instanceof Error ? issueError.message : "Could not issue credential.");
@@ -259,7 +216,7 @@ export function VerifiedProofGuide({
   );
 
   return (
-    <section className={`vpf vpf-theme-blue${step === "choose" ? " vpf-choose" : step === "review" ? " vpf-choose vpf-review" : ""}`} aria-label="Get verified proof">
+    <section className={`vpf vpf-theme-blue${step === "choose" ? " vpf-choose" : step === "review" ? " vpf-choose vpf-review" : step === "confirm" ? " vpf-confirm" : ""}`} aria-label="Get verified proof">
       {step === "choose" || step === "review" ? (
         <header className="vpf-choose-header">
           {step === "choose" ? (
@@ -465,12 +422,17 @@ export function VerifiedProofGuide({
       ) : null}
 
       {step === "confirm" && selected?.status === "eligible" ? (
-        <article className="vpf-card">
+        <article className="vpf-card vpf-confirm-card">
           <div className="vpf-hero">
-            <div className="vpf-hero-icon" aria-hidden="true">{"</>"}</div>
+            <div className="vpf-confirm-art" aria-hidden="true">
+              <div className="vpf-confirm-spark vpf-confirm-spark-left"><i /><i /><i /></div>
+              <div className="vpf-confirm-spark vpf-confirm-spark-right"><i /><i /><i /></div>
+              <div className="vpf-confirm-certificate"><span /><span /><span /></div>
+              <div className="vpf-confirm-seal"><Check strokeWidth={3} /></div>
+            </div>
             <div>
               <h1 className="vpf-hero-title">Confirm Credential Issuance</h1>
-              <p className="vpf-hero-sub">Review the details below and issue the signed credential to your wallet.</p>
+              <p className="vpf-hero-sub">Issue a signed, verifiable credential to your wallet.</p>
             </div>
           </div>
 
@@ -484,39 +446,12 @@ export function VerifiedProofGuide({
               </div>
             </div>
             <div className="vpf-did">
-              <span>Wallet ID</span>
-              <span>{holderDid ? shortDid(holderDid) : "Not set"}</span>
+              <span>Wallet ID: {holderDid ? shortDid(holderDid) : "Not set"}</span>
               {holderDid ? (
                 <button type="button" className="vpf-copy" onClick={() => void copyDid()} aria-label="Copy wallet ID">
                   <Copy className="h-3.5 w-3.5" />
                 </button>
               ) : null}
-            </div>
-          </div>
-
-          <h2 className="vpf-section-title"><FileText className="h-4 w-4" /> Credential Details</h2>
-          <div className="vpf-panel vpf-cred-row">
-            <div className="flex items-center gap-3 min-w-0">
-              <span className="vpf-code-icon" aria-hidden="true">{"</>"}</span>
-              <div className="min-w-0">
-                <p className="vpf-item-title">{selected.skill}</p>
-                <p className="vpf-item-sub">Course Completion</p>
-              </div>
-            </div>
-            <div>
-              <p className="vpf-meta-label">Issue Date</p>
-              <p className="vpf-meta-value">{formatDate(new Date().toISOString())}</p>
-            </div>
-            <div>
-              <p className="vpf-meta-label">Credential ID</p>
-              <p className="vpf-meta-value">{previewCredentialId(selected.skill, selected.skillId, selected.credentialId)}</p>
-            </div>
-            <div>
-              <p className="vpf-meta-label">Evidence Sources</p>
-              <p className="vpf-meta-value">
-                <span className="vpf-badge vpf-badge-ready mr-2">{sourceCount(selected.sources)}</span>
-                {friendlySources(selected.sources)}
-              </p>
             </div>
           </div>
 
@@ -548,7 +483,7 @@ export function VerifiedProofGuide({
             </p>
             <dl className="vpf-success-meta">
               <div><Layers aria-hidden="true" /><dt>Credential</dt><dd>{issued.name}</dd></div>
-              <div><Landmark aria-hidden="true" /><dt>Issuer</dt><dd>{issued.issuer}</dd></div>
+              <div><Landmark aria-hidden="true" /><dt>Issuer</dt><dd>SIJIL</dd></div>
             </dl>
             <button type="button" className="vpf-btn vpf-btn-primary" onClick={() => onViewInWallet(issued.skillId)}>
               <Wallet className="size-4" aria-hidden="true" />
@@ -569,6 +504,7 @@ export function VerifiedProofFlow({
   onBack,
   onViewInWallet,
   onIssued,
+  initialSkillId,
 }: {
   userId: string;
   credentials: CredentialView[];
@@ -576,6 +512,7 @@ export function VerifiedProofFlow({
   onBack: () => void;
   onViewInWallet: (skillId: string) => void;
   onIssued: () => void;
+  initialSkillId?: string | null;
 }) {
   const { skills, loading: skillsLoading } = useDeclaredSkills();
   const { snapshot, signingIdentity, unlock } = useSsiIdentity();
@@ -588,30 +525,7 @@ export function VerifiedProofFlow({
     let cancelled = false;
     setSummariesLoading(true);
     buildAllValidationSummaries(userId, skills, { includeAssessmentProgress: true })
-      .then((summaries) => Promise.all(summaries.map(async (summary) => {
-        const item = toProofItem(summary, credentials);
-        if (item.status === "issued") return item;
-        try {
-          const readiness = await apiRequest<{ ready: boolean; reason: string | null }>(
-            `/credentials/readiness/${encodeURIComponent(summary.skillId)}`,
-          );
-          return {
-            ...item,
-            status: readiness.ready ? "eligible" as const : "pending" as const,
-            nextStep: readiness.reason ?? "Check the required evidence and try again.",
-          };
-        } catch (error) {
-          const missingRoute = error instanceof ApiUnavailableError
-            && error.status === 404 && error.message.startsWith("API 404: Route not found:");
-          return {
-            ...item,
-            status: "pending" as const,
-            nextStep: missingRoute
-              ? "The running Wallet service does not support readiness checks yet. Try again after the service is updated."
-              : "Wallet could not check issuance readiness. Reopen Get Verified Proof to try again.",
-          };
-        }
-      })))
+      .then((summaries) => summaries.map((summary) => toProofItem(summary, credentials)))
       .then((rows) => {
         if (!cancelled) setItems(rows);
       })
@@ -626,6 +540,7 @@ export function VerifiedProofFlow({
   return (
     <VerifiedProofGuide
       items={items}
+      initialSkillId={initialSkillId}
       loading={skillsLoading || summariesLoading}
       holderDid={holderDid}
       identityUnlocked={Boolean(signingIdentity && signingIdentity.did === snapshot.server.did)}

@@ -42,6 +42,7 @@ export default function WalletPage() {
     if (searchParams.has("panel")) {
       const next = new URLSearchParams(searchParams);
       next.delete("panel");
+      next.delete("skill");
       setSearchParams(next, { replace: true });
     }
   };
@@ -124,6 +125,7 @@ export default function WalletPage() {
           {walletPanel === "proof" && user ? (
             <VerifiedProofFlow
               userId={user.id}
+              initialSkillId={searchParams.get("skill")}
               credentials={credentials}
               learnerName={profile?.name ?? null}
               onBack={openWalletHub}

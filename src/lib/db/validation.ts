@@ -10,6 +10,7 @@ import {
   resolveAttempt,
 } from "@/lib/db/practical-attempts";
 import { fetchCredentials } from "@/lib/db/credentials";
+import { apiRequest } from "@/services/api/client";
 import { institutionDisplayName } from "@/lib/institution-routing";
 import {
   lmsEvidenceMatchesSkill,
@@ -45,6 +46,13 @@ export type ValidationSummary = {
   assessmentCompleted?: boolean;
   assessmentScore?: number | null;
   hasEligiblePeerReview?: boolean;
+  hasEvidence?: boolean;
+  credentialId?: string | null;
+  competencyVersionId?: string | null;
+  anchorStatus?: string | null;
+  readyForIssuance?: boolean;
+  canIssue?: boolean;
+  issuanceReason?: string | null;
   rows: { name: string; type: string; date: string; role: string }[];
   evidencePackageSent: boolean;
   institutionFeedback?: string;
@@ -62,7 +70,7 @@ function formatDate(value: unknown): string {
 async function fetchMoodleEvidenceForSkill(
   userId: string,
   skill: DeclaredSkill,
-): Promise<MoodleTrailEvidence[]> {
+): Promise<{ items: MoodleTrailEvidence[]; hasCompletedReview: boolean }> {
   const currentSite = normalizeMoodleSiteUrl(MOODLE_SITE_URL);
 
   const siteFilter = (query: any) => query.eq("moodle_site_url", currentSite);
@@ -99,7 +107,7 @@ async function fetchMoodleEvidenceForSkill(
       () => siteFilter(
         supabase
           .from("moodle_feedback")
-          .select("moodle_assignment_id, feedback_text")
+          .select("moodle_assignment_id, feedback_text, grader_id, synced_at, raw")
           .eq("user_id", userId),
       ),
       { data: [], error: null },
@@ -117,14 +125,22 @@ async function fetchMoodleEvidenceForSkill(
   }
 
   const feedbackByAssignment = new Map<number, string>();
+  const reviewsByAssignment = new Map<number, { text: string; syncedAt: string }>();
   for (const row of feedback.data ?? []) {
     const assignmentId = Number(row.moodle_assignment_id);
     const text = String(row.feedback_text ?? "").trim();
     if (assignmentId && text) feedbackByAssignment.set(assignmentId, text);
+    const source = String((row.raw as { source?: string } | null)?.source ?? "");
+    if (assignmentId && text && Number(row.grader_id) > 0
+      && /^mod_assign_get_(?:submission_status|grades)(?:\.|$)/.test(source)) {
+      reviewsByAssignment.set(assignmentId, { text, syncedAt: String(row.synced_at ?? "") });
+    }
   }
 
   const seen = new Set<string>();
   const items: MoodleTrailEvidence[] = [];
+  const linkedAssignments = new Set<number>();
+  const completedAssignmentReviews = new Set<number>();
 
   const pushItem = (item: MoodleTrailEvidence) => {
     if (seen.has(item.id)) return;
@@ -134,6 +150,19 @@ async function fetchMoodleEvidenceForSkill(
 
   for (const row of lmsAll.data ?? []) {
     const record = row as Record<string, unknown>;
+    if (record.linked_skill_id === skill.id) {
+      const raw = record.raw as { assignmentId?: unknown; feedback?: unknown } | null;
+      const assignmentId = Number(raw?.assignmentId);
+      if (assignmentId > 0) {
+        linkedAssignments.add(assignmentId);
+        const review = reviewsByAssignment.get(assignmentId);
+        if (review && review.text === String(raw?.feedback ?? "").trim()
+          && Number.isFinite(Date.parse(review.syncedAt))
+          && Date.parse(review.syncedAt) === Date.parse(String(record.fetched_at ?? ""))) {
+          completedAssignmentReviews.add(assignmentId);
+        }
+      }
+    }
     if (!lmsEvidenceMatchesSkill(record, skill.id, skill.name)) continue;
     pushItem({
       id: `lms:${String(record.id)}`,
@@ -146,14 +175,19 @@ async function fetchMoodleEvidenceForSkill(
     });
   }
 
+  let hasCompletedReview = false;
   for (const row of assignments.data ?? []) {
     const record = row as Record<string, unknown>;
     const courseId = Number(record.moodle_course_id);
     const courseName = courseNameById.get(courseId) ?? String(record.course_name ?? "");
     const matchesSkill = moodleAssignmentMatchesSkill(record, skill.name)
       || matchesCompetency(courseName, skill.name);
-    if (!matchesSkill) continue;
     const assignmentId = Number(record.moodle_assignment_id);
+    if (!matchesSkill && !linkedAssignments.has(assignmentId)) continue;
+    // Moodle can release grader feedback independently of the numeric grade.
+    if (completedAssignmentReviews.has(assignmentId)) {
+      hasCompletedReview = true;
+    }
     pushItem({
       id: `assignment:${String(record.id ?? assignmentId)}`,
       name: String(record.name ?? "Moodle assignment"),
@@ -169,7 +203,7 @@ async function fetchMoodleEvidenceForSkill(
     });
   }
 
-  return items;
+  return { items, hasCompletedReview };
 }
 
 function reviewMatchesSkill(
@@ -234,7 +268,9 @@ async function safeQuery(fn: () => unknown, fallback: unknown): Promise<any> {
 }
 
 export function createFallbackValidationSummary(skill: DeclaredSkill): ValidationSummary {
-  const stage = skill.pipelineStage ?? "declared";
+  const stage = skill.pipelineStage === "in_wallet" || skill.pipelineStage === "wallet_ready"
+    ? "verification_pending"
+    : skill.pipelineStage ?? "declared";
   return {
     skillId: skill.id,
     skill: skill.name,
@@ -272,6 +308,7 @@ export async function buildValidationSummary(
     attempt,
     completedMcq,
     credentials,
+    issuance,
   ] = await Promise.all([
     supabase
       .from("github_activities")
@@ -280,7 +317,7 @@ export async function buildValidationSummary(
       .eq("linked_skill_id", skill.id)
       .order("occurred_at", { ascending: false })
       .limit(20),
-    safeQuery(() => fetchMoodleEvidenceForSkill(userId, skill), []),
+    safeQuery(() => fetchMoodleEvidenceForSkill(userId, skill), { items: [], hasCompletedReview: false }),
     supabase
       .from("github_repos")
       .select("*")
@@ -307,26 +344,34 @@ export async function buildValidationSummary(
     ),
     safeQuery(() => options?.includeAssessmentProgress ? fetchAttempt(userId, skill.id) : resolveAttempt(userId, skill.id), null),
     options?.includeAssessmentProgress ? safeQuery(() => fetchLatestCompletedMcqAttemptResult(userId, skill.id), null) : null,
-    safeQuery(() => fetchCredentials(userId), []),
+    options?.includeAssessmentProgress ? [] : safeQuery(() => fetchCredentials(userId), []),
+    options?.includeAssessmentProgress ? safeQuery(() => apiRequest<{
+      ready: boolean;
+      reason: string | null;
+      eligible?: boolean;
+      credentialId?: string | null;
+      versionId?: string | null;
+      anchorStatus?: string | null;
+    }>(`/credentials/readiness/${encodeURIComponent(skill.id)}`), null) : null,
   ]);
 
   const skillReviews = reviewRows.map((row: Record<string, unknown>) => rowToReview(row));
-  const hasEligiblePeerReview = reviewRows.some((row: Record<string, unknown>) =>
+  const hasEligiblePeerReview = moodleEvidence.hasCompletedReview || reviewRows.some((row: Record<string, unknown>) =>
     row.learner_user_id === userId &&
     row.skill_id === skill.id &&
     row.context_status === "Context Verified" &&
     row.contributor_verification === "Contributor Verified" &&
-    Boolean(row.reviewed_at) &&
-    ![row.status, row.review_status].some((status) =>
-      status != null && !["completed", "reviewed", "submitted", "approved", "accepted", "verified"].includes(String(status).trim().toLowerCase()),
+    Number.isFinite(Date.parse(String(row.reviewed_at ?? ""))) &&
+    ![row.status, row.review_status, row.verification_status].some((status) =>
+      status != null && !["completed", "reviewed", "approved", "accepted", "verified"].includes(String(status).trim().toLowerCase()),
     ),
   );
   const rows: ValidationSummary["rows"] = [];
-  const inWallet = credentials.some(
+  const inWallet = options?.includeAssessmentProgress ? Boolean(issuance?.credentialId) : credentials.some(
     (c) => c.skill.trim().toLowerCase() === skill.name.trim().toLowerCase(),
   );
 
-  for (const e of moodleEvidence) {
+  for (const e of moodleEvidence.items) {
     const detail = [
       e.grade ? `Grade: ${e.grade}` : null,
       e.feedback ? `Feedback: ${e.feedback}` : null,
@@ -407,7 +452,10 @@ export async function buildValidationSummary(
     .sort()
     .reverse();
 
-  const pipelineStage = resolveEffectivePipelineStage(skill, {
+  const progressStage = options?.includeAssessmentProgress
+    && (skill.pipelineStage === "in_wallet" || skill.pipelineStage === "wallet_ready")
+    ? "verification_pending" : skill.pipelineStage;
+  const rawStage = resolveEffectivePipelineStage({ pipelineStage: progressStage }, {
     hasEvidence,
     attemptPassed: attempt?.passed === true || attempt?.status === "passed",
     attemptInProgress: !!attempt && ["in_progress", "submitted", "auto_submitted"].includes(attempt.status),
@@ -415,11 +463,12 @@ export async function buildValidationSummary(
     peerReviewCount: options?.includeAssessmentProgress ? undefined : skillReviews.length,
   });
 
-  const currentStageLabel = pipelineStageLabel(pipelineStage);
+  const pipelineStage = issuance?.eligible && !inWallet ? "wallet_ready" : rawStage;
+  const currentStageLabel = issuance?.eligible && !inWallet ? "Ready for Issuance" : pipelineStageLabel(pipelineStage);
   const attemptSubmitted = isAttemptSubmitted(attempt);
   const submittedPractical = attempt?.skillId === skill.id &&
     ["submitted", "auto_submitted", "passed"].includes(attempt.status);
-  const assessmentCompleted = completedMcq !== null || submittedPractical;
+  const assessmentCompleted = issuance?.eligible === true || completedMcq !== null || submittedPractical;
   const assessmentScore = completedMcq ? completedMcq.percentage ?? null : submittedPractical ? attempt.score ?? null : null;
 
   return {
@@ -438,7 +487,16 @@ export async function buildValidationSummary(
     supportingRecords: supportingRecordCount,
     latestActivity: dates[0] ?? "—",
     task: attemptTaskLabel(attempt),
-    ...(options?.includeAssessmentProgress ? { assessmentCompleted, assessmentScore, hasEligiblePeerReview } : {}),
+    ...(options?.includeAssessmentProgress ? {
+      assessmentCompleted, assessmentScore, hasEligiblePeerReview,
+      hasEvidence: issuance?.eligible === true || rows.some((row) => row.type !== "Review" && row.type !== "Practical Submission"),
+      credentialId: issuance?.credentialId ?? null,
+      competencyVersionId: issuance?.versionId ?? null,
+      anchorStatus: issuance?.anchorStatus ?? null,
+      readyForIssuance: issuance?.eligible === true,
+      canIssue: issuance?.eligible === true && issuance.ready === true,
+      issuanceReason: issuance?.reason ?? null,
+    } : {}),
     rows,
     evidencePackageSent: false,
   };

@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   formatGradeDisplay,
+  gradeStatusMessage,
   type MoodleCourseActivity,
 } from "@/lib/moodle-integration";
 import type { ProjectEvidenceApiView } from "@/lib/db/github-evidence";
@@ -81,12 +82,15 @@ export function IntegrationsEvidenceTabs({
     for (const course of activities) {
       for (const assignment of course.assignments) {
         const result = formatGradeDisplay(assignment);
-        const graded = Boolean(assignment.grade) && !/^not\s*graded$/i.test(result.trim());
+        const graded = !gradeStatusMessage(assignment.submissionStatus) && (
+          assignment.grade !== null
+          || (assignment.gradeFormatted !== null && result === assignment.gradeFormatted)
+        );
         rows.push({
           id: assignment.id,
           activity: assignment.name,
           course: course.courseName,
-          result: graded ? result : "Not Graded",
+          result: result === "Not graded" ? "Not Graded" : result,
           graded,
           date: formatShortDate(assignment.gradedAt ?? assignment.submittedAt ?? assignment.importedAt),
           competency: inferCompetency(

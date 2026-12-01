@@ -470,18 +470,6 @@
   padding: 2px;
 }
 
-.vpf-cred-row {
-  display: grid;
-  gap: 12px;
-}
-
-@media (min-width: 800px) {
-  .vpf-cred-row {
-    grid-template-columns: 1.2fr 0.7fr 1fr 1.3fr;
-    align-items: center;
-  }
-}
-
 .vpf-recipient-icon {
   display: inline-flex;
   align-items: center;
@@ -814,4 +802,205 @@
 @media (min-width: 900px) {
   .vpf-review-grid { grid-template-columns: minmax(0, 2.3fr) minmax(0, 1fr); }
   .vpf-review .vpf-choose-art { transform: scale(.84); transform-origin: right top; }
+}
+
+.vpf-confirm {
+  --vpf-ink: #0b1c3d;
+  --vpf-muted: #60738e;
+  max-width: 1080px;
+  padding-block: 16px 28px;
+  background: radial-gradient(ellipse at center, #f9fbff, #f3f7fc);
+}
+
+.vpf-confirm .vpf-back {
+  gap: 16px;
+  margin-bottom: clamp(18px, 1.6vw, 28px);
+  font-size: clamp(.95rem, 1.2vw, 1.1rem);
+  font-weight: 700;
+}
+
+.vpf-confirm .vpf-back svg,
+.vpf-confirm .vpf-copy svg {
+  width: 22px;
+  height: 22px;
+}
+
+.vpf-confirm .vpf-steps {
+  gap: clamp(10px, 1.2vw, 20px);
+  margin-bottom: clamp(20px, 1.8vw, 30px);
+}
+
+.vpf-confirm .vpf-step {
+  gap: clamp(8px, .85vw, 14px);
+  color: var(--vpf-muted);
+  font-size: clamp(.8rem, 1.15vw, 1.1rem);
+}
+
+.vpf-confirm .vpf-step-pill {
+  gap: clamp(8px, .85vw, 14px);
+  padding: clamp(6px, .58vw, 10px) clamp(10px, 1.25vw, 21px);
+  background: #dce5f4;
+  font-weight: 700;
+}
+
+.vpf-confirm .vpf-step-num {
+  width: clamp(28px, 2.4vw, 36px);
+  height: clamp(28px, 2.4vw, 36px);
+  font-size: inherit;
+}
+
+.vpf-confirm .vpf-step-num svg {
+  width: 55%;
+  height: 55%;
+}
+
+.vpf-confirm .vpf-step-line {
+  width: clamp(20px, 3.3vw, 56px);
+  height: 3px;
+}
+
+.vpf-confirm-card {
+  padding: 20px clamp(19px, 2.8vw, 40px) 28px;
+  border-color: #dfebf8;
+  border-radius: clamp(22px, 2vw, 32px);
+  box-shadow: 0 18px 45px #173a7220;
+}
+
+.vpf-confirm .vpf-hero {
+  flex-direction: column;
+  align-items: center;
+  gap: 0;
+  margin-bottom: clamp(18px, 1.3vw, 22px);
+  text-align: center;
+}
+
+.vpf-confirm .vpf-hero-title {
+  font-size: clamp(1.55rem, 2.2vw, 2.2rem);
+  line-height: 1.15;
+  letter-spacing: -.025em;
+}
+
+.vpf-confirm .vpf-hero-sub {
+  max-width: none;
+  margin-top: clamp(6px, .65vw, 11px);
+  font-size: clamp(.95rem, 1.3vw, 1.25rem);
+  line-height: 1.35;
+}
+
+.vpf-confirm-art {
+  position: relative;
+  isolation: isolate;
+  width: min(100%, clamp(180px, 18vw, 264px));
+  aspect-ratio: 1.52;
+}
+
+.vpf-confirm-art::before {
+  position: absolute;
+  inset: 0 4% 0 12%;
+  border-radius: 48% 56% 33% 46%;
+  background: linear-gradient(145deg, #eaf3fd, #f4f9ff 65%, #eaf3fc);
+  content: "";
+}
+
+.vpf-confirm-certificate {
+  position: absolute;
+  top: 19%;
+  left: 19%;
+  display: grid;
+  align-content: center;
+  gap: 14%;
+  width: 61%;
+  height: 63%;
+  padding: 8%;
+  transform: rotate(-10deg);
+  border: clamp(3px, .32vw, 5px) solid #538ff0;
+  border-radius: clamp(13px, 1.4vw, 22px);
+  background: linear-gradient(140deg, #f7fbff, #eff6ff);
+  box-shadow: -4px 12px #d8e6fb;
+}
+
+.vpf-confirm-certificate span {
+  display: block;
+  height: clamp(5px, .62vw, 10px);
+  border-radius: 999px;
+  background: linear-gradient(90deg, #a8cafa, #d2e4fd);
+}
+
+.vpf-confirm-certificate span:nth-child(2) { width: 51%; }
+.vpf-confirm-certificate span:nth-child(3) { width: 33%; }
+
+.vpf-confirm-seal {
+  position: absolute;
+  top: 44%;
+  right: 24%;
+  display: grid;
+  place-items: center;
+  width: 18%;
+  aspect-ratio: 1;
+  transform: rotate(-10deg);
+  border: clamp(4px, .55vw, 9px) solid #3884eb;
+  border-radius: 42%;
+  background: #73aafa;
+  color: #fff;
+}
+
+.vpf-confirm-seal::after {
+  position: absolute;
+  z-index: -1;
+  inset: 78% -17% -75%;
+  background: linear-gradient(90deg, #5d9df4 50%, #317ce6 50%);
+  clip-path: polygon(12% 0, 87% 0, 100% 100%, 72% 81%, 53% 98%, 29% 81%, 0 100%);
+  content: "";
+}
+
+.vpf-confirm-seal svg { width: 66%; height: 66%; }
+
+.vpf-confirm-spark { position: absolute; display: grid; gap: clamp(6px, .8vw, 13px); }
+.vpf-confirm-spark-left { top: 45%; left: 0; color: #76a8f6; }
+.vpf-confirm-spark-right { top: 9%; right: 5%; color: #377fe9; transform: rotate(33deg); }
+.vpf-confirm-spark i { width: clamp(12px, 1.3vw, 23px); height: clamp(3px, .3vw, 5px); border-radius: 5px; background: currentColor; }
+.vpf-confirm-spark i:first-child { transform: translateX(4px) rotate(24deg); }
+.vpf-confirm-spark i:last-child { transform: translateX(6px) rotate(-29deg); }
+
+.vpf-confirm .vpf-section-title {
+  gap: 12px;
+  margin: 0 0 clamp(12px, 1.2vw, 20px);
+  line-height: 1.35;
+  font-size: clamp(1rem, 1.3vw, 1.25rem);
+}
+
+.vpf-confirm .vpf-section-title svg,
+.vpf-confirm .vpf-recipient-icon svg {
+  width: clamp(18px, 1.5vw, 25px);
+  height: clamp(18px, 1.5vw, 25px);
+}
+
+.vpf-confirm .vpf-recipient {
+  padding: clamp(12px, 1.2vw, 16px) clamp(14px, 1.45vw, 22px);
+  border-color: #dbe7f6;
+  border-radius: clamp(14px, 1.4vw, 24px);
+  background: #f3f7fc;
+}
+
+.vpf-confirm .vpf-recipient-main { gap: clamp(10px, 1.1vw, 18px); }
+
+.vpf-confirm .vpf-recipient-icon {
+  width: clamp(40px, 3.2vw, 50px);
+  height: clamp(40px, 3.2vw, 50px);
+  border-radius: clamp(12px, 1.1vw, 19px);
+  background: #dce7f6;
+}
+
+.vpf-confirm .vpf-item-title { color: var(--vpf-ink); font-size: clamp(1rem, 1.3vw, 1.25rem); line-height: 1.3; }
+.vpf-confirm .vpf-item-sub, .vpf-confirm .vpf-did { font-family: inherit; color: var(--vpf-muted); font-size: clamp(.86rem, 1.15vw, 1.08rem); line-height: 1.35; }
+.vpf-confirm .vpf-did { gap: clamp(8px, 1.25vw, 21px); overflow-wrap: anywhere; }
+.vpf-confirm .vpf-actions { margin-top: clamp(18px, 1.8vw, 26px); }
+.vpf-confirm .vpf-btn { min-height: clamp(44px, 3.5vw, 52px); padding-inline: clamp(16px, 1.5vw, 23px); border-radius: 13px; font-size: clamp(.95rem, 1.2vw, 1.15rem); font-weight: 700; }
+
+@media (max-width: 620px) {
+  .vpf-confirm .vpf-steps { flex-wrap: nowrap; align-items: start; justify-content: space-between; text-align: center; }
+  .vpf-confirm .vpf-step-line { display: none; }
+  .vpf-confirm .vpf-step, .vpf-confirm .vpf-step-pill { flex-direction: column; }
+  .vpf-confirm .vpf-step-pill { border-radius: 14px; }
+  .vpf-confirm .vpf-step { flex: 1; }
 }

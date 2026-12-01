@@ -14,14 +14,9 @@ import { ReviewFlowStepper, RATING_LABELS, type ReviewFlowStep } from "@/compone
 import {
   getReviewRequestByTokenApi,
   submitContextReviewApi,
-  type ContextRecommendation,
   type ReviewRequestFormView,
 } from "@/services/api/reviews.api";
 import { isApiEnabled } from "@/services/api/client";
-
-const RECOMMENDATIONS: ContextRecommendation[] = [
-  "Support", "Needs More Evidence", "Not Enough Context",
-];
 
 type PageState = "loading" | "error" | "identity_check" | "review_form" | "submitted";
 
@@ -42,8 +37,9 @@ function verifyInviteIdentity(
   const invitedGithub = normalizeGithub(form.invitedGithubLogin ?? "");
   const email = normalizeEmail(enteredEmail);
   const github = normalizeGithub(enteredGithub);
+  const requiresEmail = form.requiresReviewerEmail || Boolean(invitedEmail);
 
-  if (!invitedEmail && !invitedGithub) {
+  if (!requiresEmail && !invitedGithub) {
     toast({
       title: "Invalid invitation",
       description: "This invitation has no reviewer identity configured.",
@@ -55,7 +51,7 @@ function verifyInviteIdentity(
   const emailMatch = Boolean(invitedEmail && email && email === invitedEmail);
   const githubMatch = Boolean(invitedGithub && github && github === invitedGithub);
 
-  if (invitedEmail && !emailMatch) {
+  if (requiresEmail && (!email || (invitedEmail && !emailMatch))) {
     toast({
       title: "Not authorized",
       description: "Enter the invited email address. A GitHub username does not replace it.",
@@ -73,7 +69,7 @@ function verifyInviteIdentity(
     return false;
   }
 
-  if (!invitedEmail && invitedGithub && !githubMatch) {
+  if (!requiresEmail && invitedGithub && !githubMatch) {
     toast({
       title: "Not authorized",
       description: "This review link is only for the invited GitHub contributor.",
@@ -96,7 +92,6 @@ export default function ContextReviewRequest() {
   const [identityVerified, setIdentityVerified] = useState(false);
   const [rating, setRating] = useState(4);
   const [feedback, setFeedback] = useState("");
-  const [recommendation, setRecommendation] = useState<ContextRecommendation>("Support");
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -187,7 +182,6 @@ export default function ContextReviewRequest() {
       await submitContextReviewApi(token, {
         rating,
         feedback,
-        recommendation,
         reviewerEmail: enteredEmail.trim() || undefined,
         reviewerGithubUsername: enteredGithub.trim() || undefined,
       });
@@ -235,7 +229,7 @@ export default function ContextReviewRequest() {
         <Card className="mb-4">
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2">
-              <ShieldCheck className="h-4 w-4" /> Verify your identity
+              <ShieldCheck className="h-4 w-4" /> Confirm invitation details
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -273,7 +267,7 @@ export default function ContextReviewRequest() {
           <CardContent className="space-y-4">
             <div className="rounded-md border border-amber-500/30 bg-amber-500/5 p-3 text-xs text-muted-foreground flex gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
-              Only the invited contributor can submit this review. Your identity is checked again on submission.
+              SIJIL checks the invitation details when you submit. The review stays pending until contributor identity is verified.
             </div>
             <div className="grid sm:grid-cols-2 gap-3">
               <div>
@@ -292,15 +286,6 @@ export default function ContextReviewRequest() {
                   </SelectContent>
                 </Select>
                 <p className="mt-2 text-sm font-medium text-foreground">{RATING_LABELS[rating]}</p>
-              </div>
-              <div>
-                <Label>Recommendation</Label>
-                <Select value={recommendation} onValueChange={(v) => setRecommendation(v as ContextRecommendation)}>
-                  <SelectTrigger className="mt-1.5"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    {RECOMMENDATIONS.map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}
-                  </SelectContent>
-                </Select>
               </div>
             </div>
             <div>

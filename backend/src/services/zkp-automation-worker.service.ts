@@ -22,7 +22,6 @@ import {
 } from "./zkp-policy";
 import { readAssessmentCommitment } from "./assessment-binding";
 import {
-  autoIssueWalletReadyCredentials,
   scanLinkedGitHubRepositories,
 } from "./competency-automation.service";
 import { supabaseService } from "./supabase.service";
@@ -93,12 +92,10 @@ export interface ZkpAutomationHandlers {
   retryGitHub: (row: ZkpPolicyVerificationRow) => Promise<unknown>;
   retryAssessment: (row: ZkpPolicyVerificationRow) => Promise<unknown>;
   scanNewAssessments: (store: ZkpPolicyStore, limit: number) => Promise<number>;
-  autoIssueCredentials?: (limit: number) => Promise<number>;
   scanLinkedGitHub?: (store: ZkpPolicyStore, limit: number) => Promise<number>;
 }
 
 const defaultHandlers: ZkpAutomationHandlers = {
-  autoIssueCredentials: (limit) => autoIssueWalletReadyCredentials(limit),
   scanLinkedGitHub: (store, limit) => scanLinkedGitHubRepositories(store, limit),
   retryGitHub: retryGitHubPolicyRow,
   retryAssessment: retryAssessmentPolicyRow,
@@ -142,9 +139,6 @@ export async function processZkpAutomationBatch(options: {
   }
 
   // Issuance runs before the assessment scan so new credentials get proofs in the same tick.
-  if (handlers.autoIssueCredentials) {
-    await handlers.autoIssueCredentials(options.batchSize);
-  }
 
   remaining = options.batchSize - processed;
   if (remaining > 0) {

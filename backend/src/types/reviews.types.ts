@@ -48,6 +48,7 @@ export interface ReviewRequestFormView {
   reviewerContext: string;
   reviewerName: string;
   invitedReviewerEmail?: string | null;
+  requiresReviewerEmail?: boolean;
   invitedGithubLogin?: string | null;
   expiresAt: string;
 }
@@ -62,7 +63,7 @@ export interface CreateReviewRequestInput {
 export interface SubmitContextReviewInput {
   rating: number;
   feedback: string;
-  recommendation: ContextRecommendation;
+  recommendation?: ContextRecommendation;
   reviewerEmail?: string;
   reviewerGithubUsername?: string;
 }

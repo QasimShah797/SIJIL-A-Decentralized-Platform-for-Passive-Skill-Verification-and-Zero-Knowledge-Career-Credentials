@@ -53,5 +53,5 @@ export async function submitReviewByToken(req: Request, res: Response): Promise<
   const token = paramString(req.params.token, "token");
   const input = submitContextReviewSchema.parse(req.body);
   const review = await reviewsService.submitReviewByToken(token, input);
-  return sendSuccess(res, review, "Context verified review submitted");
+  return sendSuccess(res, review, "Review submitted");
 }

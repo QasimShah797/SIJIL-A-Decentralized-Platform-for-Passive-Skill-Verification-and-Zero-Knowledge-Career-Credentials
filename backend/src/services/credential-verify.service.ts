@@ -21,6 +21,7 @@ import {
   evidenceFileTooLarge,
 } from "../utils/evidence-hash";
 import { publicVerifyCache, shouldCacheVerifyResult } from "./verify-cache";
+import { generateSha256Hash } from "../utils/generateHash";
 
 const uuidSchema = z.string().uuid();
 
@@ -166,7 +167,25 @@ async function loadEvidenceIntegrity(row: CredentialRow): Promise<{
 }
 
 export async function verifyPublicCredential(idOrUri: string): Promise<CredentialVerifyResult> {
-  const row = await loadCredentialByIdOrUri(idOrUri);
+  let row = await loadCredentialByIdOrUri(idOrUri);
+  if (!row && !uuidSchema.safeParse(idOrUri).success) {
+    const { data, error } = await supabaseService.client.from("credentials").select("*")
+      .eq("erased_uri_hash", generateSha256Hash(idOrUri)).is("user_id", null).maybeSingle();
+    if (error && error.code !== "42703") throw new AppError(error.message, 500);
+    if (data) row = asCredentialRow(data as Record<string, unknown>);
+  }
+  if (row && !row.user_id && row.revoked_at && row.revocation_reason === "account_deleted") {
+    const result = await evaluateCredentialVerification(null, {
+      verifySignature: () => false,
+      ledger: getEvaluateLedgerService(),
+    });
+    return {
+      ...result,
+      status: "revoked",
+      credentialId: row.id,
+      reason: row.revoke_status === "pending" || row.revoke_status === "failed" ? "revocation_pending" : "revoked",
+    };
+  }
   if (!row) {
     const missing = await evaluateCredentialVerification(null, {
       verifySignature: () => false,

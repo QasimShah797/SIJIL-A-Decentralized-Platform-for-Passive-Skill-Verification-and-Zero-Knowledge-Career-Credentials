@@ -17,7 +17,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { PipelineStepper, type PipelineStage as StepperStage } from "@/components/sijil/PipelineStepper";
 import { cn } from "@/lib/utils";
-import { PIPELINE_STAGES, pipelineStageIndex, VERIFICATION_STAGE_TOOLTIP } from "@/lib/competency-pipeline";
+import { PIPELINE_STAGES, VERIFICATION_STAGE_TOOLTIP } from "@/lib/competency-pipeline";
 import type { ValidationSummary } from "@/lib/db/validation";
 
 const SKILL_COLORS = ["hsl(var(--sijil-blue))", "#f59e0b", "#10b981", "#ef4444", "#06b6d4", "#8b5cf6"];
@@ -190,12 +190,15 @@ export function ValidationStatsGrid({
 }
 
 function progressBadge(stage: string): { label: string; className: string; icon: typeof Wallet | typeof Layers } {
-  if (stage === "in_wallet" || stage === "wallet_ready") {
+  if (stage === "in_wallet") {
     return {
       label: "In Wallet",
       className: "bg-[#dcfce7] text-[#15803d]",
       icon: Wallet,
     };
+  }
+  if (stage === "wallet_ready") {
+    return { label: "Ready for Issuance", className: "bg-[#ede9fe] text-[#6d28d9]", icon: ShieldCheck };
   }
   if (stage === "declared") {
     return {
@@ -240,12 +243,18 @@ export function ValidationTrailCard({
   index: number;
   onOpen?: () => void;
 }) {
-  const stageIdx = pipelineStageIndex(summary.pipelineStage);
   const mainStages = PIPELINE_STAGES.filter(({ key }) => key !== "verification");
-  const completedStages = [true, stageIdx >= 1, summary.assessmentCompleted === true, stageIdx >= 4];
-  // Keep the reference's 60% after Assessment. Wallet accounts for the remaining 40%.
-  const progress = completedStages.reduce((total, complete, index) => total + (complete ? (index === 3 ? 40 : 20) : 0), 0);
-  const badge = progressBadge(summary.pipelineStage);
+  const issued = Boolean(summary.credentialId);
+  const completedStages = [
+    true,
+    issued || summary.hasEvidence === true,
+    issued || summary.assessmentCompleted === true,
+    issued,
+  ];
+  const milestoneWeights = [20, 20, 20, 40];
+  const progress = completedStages.reduce((total, complete, i) => total + (complete ? milestoneWeights[i] : 0), 0);
+  const badge = progressBadge(issued ? "in_wallet" : summary.readyForIssuance ? "wallet_ready"
+    : ["in_wallet", "wallet_ready"].includes(summary.pipelineStage) ? "verification_pending" : summary.pipelineStage);
   const BadgeIcon = badge.icon;
   const peerComplete = summary.hasEligiblePeerReview === true;
 
@@ -329,6 +338,12 @@ export function ValidationTrailCard({
               <span>Peer Review<br />(Optional)</span>
             </div>
           </div>
+          {issued ? (
+            <p className="mt-3 text-xs text-slate-600">Blockchain anchor: {summary.anchorStatus?.replace(/_/g, " ") ?? "Status unavailable"}</p>
+          ) : null}
+          {summary.competencyVersionId && !issued && summary.issuanceReason ? (
+            <p className="mt-3 text-xs text-slate-600">{summary.issuanceReason}</p>
+          ) : null}
         </div>
       </div>
     </div>

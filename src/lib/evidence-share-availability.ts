@@ -46,6 +46,7 @@ type EvidencePackageLike = {
     assignments?: unknown[];
   };
   peerReviews?: unknown[];
+  teacherFeedback?: unknown[];
 };
 
 /** Resolve legacy name-only credentials without guessing between similar or duplicate records. */
@@ -60,7 +61,7 @@ function asList(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
-function peerCandidates(pkg: EvidencePackageLike): unknown[] {
+export function peerCandidates(pkg: EvidencePackageLike): unknown[] {
   const peers = asList(pkg.peerReviews);
   const githubReviews = asList(pkg.github?.reviews);
   const out: unknown[] = [...peers];
@@ -104,7 +105,7 @@ export function assessEvidenceShareAvailability(
   const lmsPrivate = assignments.length > 0;
 
   const peers = peerCandidates(pkg);
-  const peerPresent = peers.length > 0;
+  const peerPresent = peers.length > 0 || asList(pkg.teacherFeedback).length > 0;
 
   return {
     practical_task_result: {
@@ -130,7 +131,7 @@ export function assessEvidenceShareAvailability(
     },
     peer_reviews: {
       present: peerPresent,
-      privateAllowed: peerPresent,
+      privateAllowed: peers.length > 0,
       privateBlockedReason: null,
     },
   };

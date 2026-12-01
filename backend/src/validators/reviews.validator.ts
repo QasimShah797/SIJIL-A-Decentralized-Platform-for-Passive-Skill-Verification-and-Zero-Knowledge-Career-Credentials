@@ -22,7 +22,7 @@ export const submitContextReviewSchema = z.object({
     CONTEXT_RECOMMENDATION.SUPPORT,
     CONTEXT_RECOMMENDATION.NEEDS_MORE,
     CONTEXT_RECOMMENDATION.NOT_ENOUGH,
-  ]),
+  ]).optional(),
   reviewerEmail: z.string().email().optional(),
   reviewerGithubUsername: z.string().min(1).max(80).optional(),
 }).refine((value) => Boolean(value.reviewerEmail?.trim() || value.reviewerGithubUsername?.trim()), {

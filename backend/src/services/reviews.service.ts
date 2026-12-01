@@ -449,7 +449,7 @@ export class ReviewsService {
           (invite.relationship as Relationship) ?? "contributor",
         ),
         reviewerName: invite.contributor_name as string,
-        invitedReviewerEmail: invite.contributor_email as string,
+        requiresReviewerEmail: Boolean(invite.contributor_email),
         invitedGithubLogin,
         expiresAt: invite.expires_at as string,
       };
@@ -489,7 +489,7 @@ export class ReviewsService {
       contextSource: evidence?.source ?? (request.context_source as string),
       reviewerContext: request.reviewer_context_role as string,
       reviewerName: request.reviewer_name as string,
-      invitedReviewerEmail: request.reviewer_email as string,
+      requiresReviewerEmail: Boolean(request.reviewer_email),
       invitedGithubLogin: request.reviewer_name as string,
       expiresAt: request.expires_at as string,
     };

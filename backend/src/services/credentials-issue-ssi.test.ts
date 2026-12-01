@@ -38,6 +38,7 @@ function issuerKeys() {
 }
 
 class MemoryIssueDb {
+  versions: Record<string, unknown>[] = [];
   githubConnections: Record<string, unknown>[] = [];
   githubRepos: Record<string, unknown>[] = [];
   skills: Record<string, unknown>[] = [];
@@ -124,6 +125,7 @@ class MemoryIssueDb {
     if (table === "github_connections") return this.githubConnections;
     if (table === "github_repos") return this.githubRepos;
     if (table === "credentials") return this.credentials;
+    if (table === "competency_credential_versions") return this.versions;
     if (table === "learner_profiles") return this.profiles;
     if (table === "mcq_task_attempts") return this.attempts;
     if (table === "assessment_openings") return this.openings;
@@ -241,9 +243,13 @@ describe("DID-bound credential issuance", () => {
         },
         approveIssuance: ssi.approveCredentialIssuance.bind(ssi),
         signHash: (hash) => signSha256Hash(hash, keys.privatePem),
+        verifyHash: (hash, proof) => verifySha256Hash(hash, proof, keys.publicPem),
       });
 
-      assert.deepEqual(await service.readiness(LEARNER, SKILL_ID), { ready: true, reason: null });
+      const ready = await service.readiness(LEARNER, SKILL_ID);
+      assert.equal(ready.ready, true);
+      assert.equal(ready.eligible, true);
+      assert.equal(ready.credentialId, null);
       assert.equal(db.inserted.length, 0);
       await assert.rejects(() => service.issue(LEARNER, { skillId: SKILL_ID }), /Unlock your identity/);
       assert.equal(db.inserted.length, 0);
@@ -268,6 +274,21 @@ describe("DID-bound credential issuance", () => {
         };
       };
 
+      const persisted = await service.readiness(LEARNER, SKILL_ID);
+      assert.equal(persisted.credentialId, "cred-row-1");
+      if (score === 100) {
+        db.versions.push({ id: "version-2", learner_user_id: LEARNER, competency_key: "typescript", version_number: 2, status: "pending_evidence" });
+        const pending = await service.readiness(LEARNER, SKILL_ID);
+        assert.equal(pending.versionId, "version-2");
+        assert.equal(pending.credentialId, null);
+        assert.equal(pending.ready, false);
+        assert.equal(db.credentials.length, 1);
+        db.versions.length = 0;
+        const issuerProof = stored.proof;
+        stored.proof = { proofValue: "invalid" };
+        assert.equal((await service.readiness(LEARNER, SKILL_ID)).credentialId, null);
+        stored.proof = issuerProof;
+      }
       assert.equal(issued.holderDid, did);
       assert.equal(stored?.holder_did, did);
       assert.equal(document.credentialSubject.id, did);
@@ -333,6 +354,7 @@ describe("DID-bound credential issuance", () => {
     assert.match(await reason(), /qualifying GitHub evidence/i);
     db.skills[0].pipeline_stage = PIPELINE_STAGE.WALLET_READY;
     assert.match(await reason(), /identity/i);
+    assert.equal((await service.readiness(LEARNER, SKILL_ID)).eligible, true);
     assert.equal(db.inserted.length, 0);
     assert.equal(db.skillUpdates.length, 0);
   });
@@ -405,41 +427,25 @@ describe("DID-bound credential issuance", () => {
     assert.equal(db.inserted.length, 0);
   });
 
-  it("returns an existing credential unchanged without rewriting the holder DID", async () => {
+  it("leaves the competency eligible without a wallet credential when the signer fails", async () => {
     const db = new MemoryIssueDb();
     seedEligible(db);
-    const historicalDid = `did:key:z6Mk${"c".repeat(40)}`;
-    db.credentials.push({
-      id: "historical",
-      user_id: LEARNER,
-      credential_uri: "urn:uuid:sijil:historical",
-      name: "TypeScript Competency Credential",
-      credential_types: ["VerifiableCredential", "OpenBadgeCredential"],
-      issuer_name: "CUST",
-      issuer_did: "did:web:issuer.cust.edu.pk",
-      holder_did: historicalDid,
-      valid_from: "2026-01-01T00:00:00.000Z",
-      verification_status: "Verified",
-      attestation_status: "Approved",
-      supporting_records: 1,
-      skill_name: "TypeScript",
-      proof: { proofValue: "legacy" },
-      created_at: "2026-01-01T00:00:00.000Z",
-      updated_at: "2026-01-01T00:00:00.000Z",
-    });
-    let didLookups = 0;
+    await seedTrustedAssessment(db, LEARNER);
     const service = new CredentialsService({
       db: db as never,
-      requireProvenHolderDid: async () => {
-        didLookups += 1;
-        return realDid();
-      },
-      signHash: () => "unused",
+      requireProvenHolderDid: async () => realDid(),
+      approveIssuance: async () => undefined,
+      signHash: () => { throw new Error("Issuer unavailable"); },
     });
-    const issued = await service.issue(LEARNER, { skillId: SKILL_ID });
-    assert.equal(issued.holderDid, historicalDid);
-    assert.equal(didLookups, 0);
+    await assert.rejects(() => service.issue(LEARNER, {
+      skillId: SKILL_ID,
+      approval: { challengeId: "approved-fixture-challenge", signature: "fixture-signature" },
+    }), /Issuer unavailable/);
+    const readiness = await service.readiness(LEARNER, SKILL_ID);
+    assert.equal(readiness.eligible, true);
+    assert.equal(readiness.credentialId, null);
     assert.equal(db.inserted.length, 0);
+    assert.equal(db.skillUpdates.length, 0);
   });
 });
 

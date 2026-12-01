@@ -6,6 +6,7 @@ import { asyncHandler } from "../utils/asyncHandler";
 import { authMiddleware } from "../middleware/auth.middleware";
 import { requireLearner } from "../middleware/role.middleware";
 import { runWithUserDb } from "../config/supabase";
+import { rateLimit } from "../middleware/rateLimit.middleware";
 import {
   getPeerReviewProjects,
   getPeerReviewContributors,
@@ -26,15 +27,15 @@ function withLearnerDb(
 const router = Router();
 
 router.get("/invite/:token", asyncHandler(getPeerReviewInviteByToken));
-router.post("/submit", asyncHandler(submitPeerReview));
+router.post("/submit", rateLimit({ windowMs: 60_000, max: 10 }), asyncHandler(submitPeerReview));
 
 router.use(authMiddleware, requireLearner);
 
 router.get("/projects", asyncHandler(withLearnerDb(getPeerReviewProjects)));
 router.get("/reviews", asyncHandler(withLearnerDb(getPeerReviews)));
 router.get("/project/:id/contributors", asyncHandler(withLearnerDb(getPeerReviewContributors)));
-router.post("/invite", asyncHandler(withLearnerDb(createPeerReviewInvite)));
-router.post("/invitations/:id/resend", asyncHandler(withLearnerDb(resendPeerReviewInvitation)));
+router.post("/invite", rateLimit({ windowMs: 60_000, max: 10 }), asyncHandler(withLearnerDb(createPeerReviewInvite)));
+router.post("/invitations/:id/resend", rateLimit({ windowMs: 60_000, max: 10 }), asyncHandler(withLearnerDb(resendPeerReviewInvitation)));
 router.get("/stats", asyncHandler(withLearnerDb(getPeerReviewStats)));
 
 export default router;

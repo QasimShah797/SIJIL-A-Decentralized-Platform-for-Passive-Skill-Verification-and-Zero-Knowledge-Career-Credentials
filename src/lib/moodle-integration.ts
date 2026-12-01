@@ -1,5 +1,6 @@
 import { supabase } from "@/integrations/supabase/client";
 import { isMissingColumnError, isMissingRelationError } from "@/lib/supabase-errors";
+import { isMoodleGradeRestricted, readMoodleAssignmentGrade } from "../../supabase/functions/_shared/moodle-assignment-grade";
 
 /**
  * Live SIJIL Moodle. VITE_MOODLE_SITE_URL overrides this for display and
@@ -24,7 +25,7 @@ export const LEGACY_MOODLE_SITE_HOST = "sijil.moodlecloud.com";
 export const RETIRED_MOODLE_CLOUD_HOST = "sijil-fyp.moodlecloud.com";
 
 /** Expected edge function version — mismatch means remote deploy is stale. */
-export const MOODLE_SYNC_FUNCTION_VERSION = "3.6.1";
+export const MOODLE_SYNC_FUNCTION_VERSION = "3.6.3";
 
 export function normalizeMoodleSiteUrl(url: string): string {
   return url.trim().replace(/\/+$/, "").toLowerCase();
@@ -382,7 +383,7 @@ export async function repairMoodleEvidenceRecords(): Promise<{
   };
 }
 
-/** Force full Moodle resync through the hosted moodle-sync function. */
+/** Refresh Moodle records through the hosted moodle-sync function. */
 export async function syncMoodleData(): Promise<MoodleSyncResult> {
   const { data: session } = await supabase.auth.getSession();
   if (!session.session) {
@@ -393,13 +394,6 @@ export async function syncMoodleData(): Promise<MoodleSyncResult> {
 
   const payload = await invokeMoodleFunction({ action: "sync_moodle_data", force: true });
   const result = mapSyncPayload(payload);
-
-  try {
-    const repair = await repairMoodleEvidenceRecords();
-    console.info("[Moodle Evidence Repair]", repair);
-  } catch (repairError) {
-    console.warn("[Moodle Evidence Repair] skipped:", repairError);
-  }
 
   console.info("[Moodle Sync Complete]", {
     url: result.moodleSiteUrl ?? MOODLE_SITE_URL,
@@ -592,15 +586,17 @@ function activitiesFromImportedEvidence(rows: Record<string, unknown>[]): Moodle
       };
       byCourse.set(courseId, course);
     }
-    const grade = row.grade == null || row.grade === "" ? null : String(row.grade);
-    const gradeMax = row.grade_max == null || row.grade_max === "" ? null : String(row.grade_max);
+    const restriction = gradeStatusMessage(String(row.submission_status ?? ""));
+    const parsed = readMoodleAssignmentGrade({ grade: row.grade, max: row.grade_max });
+    const grade = restriction || parsed.grade === null ? null : String(parsed.grade);
+    const gradeMax = parsed.gradeMax === null ? null : String(parsed.gradeMax);
     course.assignments.push({
       id: String(row.id),
       moodleAssignmentId: Number(row.moodle_assignment_id),
       name: String(row.activity_name || "Assignment"),
       moduleType: "assign",
       activityType: String(row.activity_type || "Assignment"),
-      submissionStatus: grade
+      submissionStatus: grade !== null
         ? "Graded"
         : formatSubmissionStatusLabel(String(row.submission_status || "Pending")),
       grade,
@@ -715,6 +711,15 @@ function isMissingGradeDisplay(value: string | null | undefined): boolean {
   return trimmed === "—" || trimmed === "-" || trimmed.toLowerCase() === "not graded";
 }
 
+export function gradeStatusMessage(status: string): string | null {
+  switch (status.trim().toLowerCase()) {
+    case "grade not released": return "Grade not released";
+    case "grade access denied": return "Grade access denied";
+    case "permission required": return "Permission required";
+    default: return null;
+  }
+}
+
 function parseNumericGrade(value: unknown): string | null {
   if (value === null || value === undefined || value === "") return null;
   const n = Number(value);
@@ -727,33 +732,22 @@ function applyMoodleGradeObject(
   current: { grade: string | null; gradeMax: string | null; gradeFormatted: string | null },
 ) {
   if (!source) return;
+  const { grade, gradeMax } = readMoodleAssignmentGrade(source);
   if (!current.grade) {
     const formatted = String(source.gradeformatted ?? source.gradeFormatted ?? source.formatted ?? source.strgrade ?? "").trim();
-    current.grade = parseNumericGrade(
-      source.value ?? source.grade ?? source.graderaw ?? source.rawgrade ?? source.finalgrade,
-    );
-    if (!current.grade && formatted && !isMissingGradeDisplay(formatted)) {
-      const match = formatted.match(/^([\d.]+)\s*(?:\/\s*([\d.]+))?/);
-      if (match) {
-        current.grade = match[1];
-        if (match[2]) current.gradeMax = match[2];
-      }
-    }
+    if (grade !== null) current.grade = String(grade);
     if (isMissingGradeDisplay(current.gradeFormatted) && formatted && !isMissingGradeDisplay(formatted)) {
       current.gradeFormatted = formatted;
     }
   }
-  if (!current.gradeMax) {
-    current.gradeMax = parseNumericGrade(
-      source.max ?? source.grademax ?? source.gradeMax ?? source.grademaxformatted,
-    );
-  }
+  if (!current.gradeMax && gradeMax !== null) current.gradeMax = String(gradeMax);
 }
 
 function hydrateAssignmentGrade(row: Record<string, unknown>): {
   grade: string | null;
   gradeMax: string | null;
   gradeFormatted: string | null;
+  restriction?: string;
 } {
   const current = {
     grade: parseNumericGrade(row.grade),
@@ -770,17 +764,20 @@ function hydrateAssignmentGrade(row: Record<string, unknown>): {
   }
 
   const raw = row.raw as Record<string, unknown> | undefined;
-  applyMoodleGradeObject(raw?.gradeReport as Record<string, unknown> | undefined, current);
-  applyMoodleGradeObject(raw?.grade as Record<string, unknown> | undefined, current);
-
   const lastAttempt = raw?.lastAttempt as Record<string, unknown> | undefined;
-  applyMoodleGradeObject(lastAttempt?.grade as Record<string, unknown> | undefined, current);
-
   const submissionStatus = raw?.submissionStatus as Record<string, unknown> | undefined;
   const feedback = submissionStatus?.feedback as Record<string, unknown> | undefined;
-  applyMoodleGradeObject(feedback?.grade as Record<string, unknown> | undefined, current);
   const statusAttempt = submissionStatus?.lastattempt as Record<string, unknown> | undefined;
-  applyMoodleGradeObject(statusAttempt?.grade as Record<string, unknown> | undefined, current);
+  const sources = [
+    raw?.gradeReport, raw?.grade, lastAttempt?.grade, feedback?.grade, statusAttempt?.grade,
+  ] as (Record<string, unknown> | undefined)[];
+  const restriction = gradeStatusMessage(String(row.submission_status ?? ""))
+    ?? ([...sources, raw, lastAttempt, statusAttempt, submissionStatus].some(isMoodleGradeRestricted)
+      ? "Grade not released" : null);
+  if (restriction) {
+    return { grade: null, gradeMax: current.gradeMax, gradeFormatted: null, restriction };
+  }
+  for (const source of sources) applyMoodleGradeObject(source, current);
 
   let { grade, gradeMax, gradeFormatted } = current;
 
@@ -891,7 +888,8 @@ async function buildCourseActivitiesFromRows(
 
     const hydratedGrade = hydrateAssignmentGrade(row);
     const storedStatus = formatSubmissionStatusLabel((row.submission_status as string) ?? "Pending");
-    const submissionStatus = hydratedGrade.grade ? "Graded" : storedStatus;
+    const hasGrade = hydratedGrade.grade !== null;
+    const submissionStatus = hydratedGrade.restriction ?? (hasGrade ? "Graded" : storedStatus);
 
     list.push({
       id: row.id as string,
@@ -909,7 +907,7 @@ async function buildCourseActivitiesFromRows(
       gradedAt: (row.graded_at as string) ?? null,
       submittedAt: (row.submitted_at as string) ?? null,
       dueDate: parseDueDate(row.raw),
-      gradeReleased: Boolean(row.grade_released),
+      gradeReleased: hasGrade || Boolean(row.grade_released),
       competencyTags,
       importedAt: (row.synced_at as string) ?? new Date().toISOString(),
       source: "LMS",
@@ -1020,14 +1018,12 @@ export function formatMoodleSyncDebugSummary(result: MoodleSyncResult): string {
 }
 
 export function formatGradeDisplay(a: MoodleAssignmentActivity): string {
-  const status = a.submissionStatus.toLowerCase();
-  if (status === "grade access denied" || status === "permission required") {
-    return a.submissionStatus;
-  }
+  const status = a.submissionStatus.trim().toLowerCase();
+  const restricted = gradeStatusMessage(status);
+  if (restricted) return restricted;
   if (a.gradeFormatted && !isMissingGradeDisplay(a.gradeFormatted)) return a.gradeFormatted;
   if (a.grade && a.gradeMax) return `${a.grade} / ${a.gradeMax}`;
   if (a.grade) return a.grade;
-  if (status === "graded") return "Grade not synced — refresh Moodle data";
-  if (!a.gradeReleased && a.submissionStatus === "Submitted") return "Not graded";
+  if (status === "graded" || a.gradeReleased) return "Grade not synced — refresh Moodle data";
   return "Not graded";
 }

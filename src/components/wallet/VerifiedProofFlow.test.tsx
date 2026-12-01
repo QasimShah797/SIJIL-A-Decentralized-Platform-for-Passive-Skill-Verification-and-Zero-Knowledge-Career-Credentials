@@ -4,7 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { useState } from "react";
 import { VerifiedProofFlow, VerifiedProofGuide, proofStatusForSkill, type ProofItem } from "./VerifiedProofFlow";
 import type { CredentialView } from "@/lib/db/credentials";
-import { ApiUnavailableError, apiRequest } from "@/services/api/client";
+const { readiness } = vi.hoisted(() => ({ readiness: vi.fn() }));
 
 vi.mock("@/hooks/useLearnerData", () => {
   const skills = [{ id: "exact-typescript-skill" }];
@@ -12,10 +12,6 @@ vi.mock("@/hooks/useLearnerData", () => {
 });
 vi.mock("@/hooks/useSsiIdentity", () => ({
   useSsiIdentity: () => ({ snapshot: { local: null, server: { did: null } } }),
-}));
-vi.mock("@/services/api/client", async (importOriginal) => ({
-  ...await importOriginal<typeof import("@/services/api/client")>(),
-  apiRequest: vi.fn(),
 }));
 vi.mock("@/lib/db/validation", () => ({
   buildAllValidationSummaries: async () => [{
@@ -26,6 +22,7 @@ vi.mock("@/lib/db/validation", () => ({
     nextStep: "Complete the practical task for this competency",
     rows: [],
     sources: [],
+    ...readiness(),
   }],
 }));
 
@@ -63,9 +60,9 @@ function renderGuide(items: ProofItem[], onIssue = vi.fn(async () => null)) {
 
 describe("verified proof status", () => {
   it("uses an existing credential before the ready-to-issue stage", () => {
-    expect(proofStatusForSkill({ skill: "Java", pipelineStage: "wallet_ready" }, [{ skill: "Java", name: "Other" }])).toBe("issued");
-    expect(proofStatusForSkill({ skill: "Java", pipelineStage: "in_wallet" }, [])).toBe("eligible");
-    expect(proofStatusForSkill({ skill: "Java", pipelineStage: "declared" }, [])).toBe("pending");
+    expect(proofStatusForSkill({ credentialId: "issued-id", canIssue: false })).toBe("issued");
+    expect(proofStatusForSkill({ credentialId: null, canIssue: true })).toBe("eligible");
+    expect(proofStatusForSkill({ credentialId: null, canIssue: false })).toBe("pending");
   });
 });
 
@@ -91,12 +88,8 @@ describe("verified proof guide", () => {
     fireEvent.click(screen.getByRole("button", { name: /Confirm Issuance/ }));
     expect(onIssue).toHaveBeenCalledWith("skill-1");
   });
-  it.each([
-    [new ApiUnavailableError("API 404: Route not found: GET /api/credentials/readiness/test", 404), /service does not support readiness checks/],
-    [new ApiUnavailableError("API 404: Skill not found", 404), /could not check issuance readiness/],
-    [new ApiUnavailableError("Network error"), /could not check issuance readiness/],
-  ] as const)("keeps issuance unavailable when readiness fails with %s", async (error, message) => {
-    vi.mocked(apiRequest).mockRejectedValueOnce(error);
+  it("keeps issuance unavailable when readiness cannot be verified", async () => {
+    readiness.mockReturnValueOnce({ canIssue: false });
     render(
       <MemoryRouter>
         <VerifiedProofFlow userId="learner-1" credentials={[]} onBack={vi.fn()} onViewInWallet={vi.fn()} onIssued={vi.fn()} />
@@ -104,14 +97,14 @@ describe("verified proof guide", () => {
     );
     fireEvent.click(await screen.findByRole("button", { name: /TypeScript/ }));
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
-    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(screen.getByText(/could not check issuance readiness/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Confirm Issuance/ })).not.toBeInTheDocument();
   });
 
   it("shows the server's reason instead of asking the learner to repeat a completed task", async () => {
-    vi.mocked(apiRequest).mockResolvedValue({
-      ready: false,
-      reason: "Link qualifying supporting evidence to this competency.",
+    readiness.mockReturnValueOnce({
+      canIssue: false,
+      issuanceReason: "Link qualifying supporting evidence to this competency.",
     });
     render(
       <MemoryRouter>
@@ -123,11 +116,10 @@ describe("verified proof guide", () => {
     expect(screen.getByText(/Link qualifying supporting evidence/)).toBeInTheDocument();
     expect(screen.queryByText(/Complete the practical task for this competency/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Confirm Issuance/ })).not.toBeInTheDocument();
-    expect(apiRequest).toHaveBeenCalledWith("/credentials/readiness/exact-typescript-skill");
   });
 
   it("issues only after the learner confirms an eligible achievement", async () => {
-    const created = { id: "cred-1", name: "Java Programming", issuer: "SIJIL", verification: "signed" } as CredentialView;
+    const created = { id: "cred-1", name: "Java Programming", issuer: "CUST", verification: "signed" } as CredentialView;
     const onIssue = vi.fn(async () => created);
     const { onViewInWallet } = renderGuide([item({ status: "eligible", pipelineStage: "wallet_ready", stageLabel: "Wallet Ready" })], onIssue);
     fireEvent.click(screen.getByRole("button", { name: /Java Programming/ }));
@@ -139,6 +131,7 @@ describe("verified proof guide", () => {
     fireEvent.click(screen.getByRole("button", { name: /Confirm Issuance →/ }));
     expect(onIssue).toHaveBeenCalledWith("skill-1");
     expect(await screen.findByRole("heading", { name: "Signed Credential Issued" })).toBeTruthy();
+    expect(screen.getByText("Issuer").nextElementSibling).toHaveTextContent("SIJIL");
     fireEvent.click(screen.getByRole("button", { name: "View in Wallet" }));
     expect(onViewInWallet).toHaveBeenCalledWith("skill-1");
   });
