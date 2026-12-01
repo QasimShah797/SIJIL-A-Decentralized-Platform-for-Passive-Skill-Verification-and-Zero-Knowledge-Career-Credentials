@@ -48,9 +48,11 @@ describe("evidence-share-availability", () => {
   });
 });
 
-it("matches only the selected competency and refuses ambiguous legacy names", () => {
-  const rows = [{ competencyName: "JavaScript" }, { competencyName: "Python" }];
-  expect(findUniqueWalletSkill(rows, "Java")).toBeUndefined();
-  expect(findUniqueWalletSkill(rows, " python ")).toBe(rows[1]);
-  expect(findUniqueWalletSkill([...rows, { competencyName: "PYTHON" }], "Python")).toBeUndefined();
+describe("findUniqueWalletSkill", () => {
+  it("matches only the selected competency and refuses ambiguous legacy names", () => {
+    const rows = [{ competencyName: "JavaScript" }, { competencyName: "Python" }];
+    expect(findUniqueWalletSkill(rows, "Java")).toBeUndefined();
+    expect(findUniqueWalletSkill(rows, " python ")).toBe(rows[1]);
+    expect(findUniqueWalletSkill([...rows, { competencyName: "PYTHON" }], "Python")).toBeUndefined();
+  });
 });

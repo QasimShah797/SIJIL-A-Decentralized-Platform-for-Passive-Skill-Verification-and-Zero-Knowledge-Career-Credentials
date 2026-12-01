@@ -34,16 +34,35 @@ export async function finishInvitationDelivery(input: {
   }
 }
 
+/** Fire-and-forget invitation mail so HTTP schedule can return after the interview row is saved. */
+export function queueInvitationDelivery(input: {
+  send: () => Promise<{ delivered: boolean }>;
+  mark: (status: InvitationEmailStatus) => Promise<void>;
+  logContext?: string;
+}): void {
+  void finishInvitationDelivery(input).then((status) => {
+    console.info("[interview-email]", input.logContext ?? "queued", { status });
+  }).catch((err) => {
+    console.error(
+      "[SIJIL Backend Error] Background interview invitation failed after save.",
+      safeMailFailure(err),
+    );
+  });
+}
+
 export function interviewSaveFailure(): AppError {
   return new AppError("Could not save the interview", 500);
 }
 
-export function scheduleResultMessage(emailStatus: string): string {
+export function scheduleResultMessage(emailStatus: string, opts?: { emailQueued?: boolean }): string {
   if (emailStatus === INTERVIEW_EMAIL_STATUS.SENT) {
     return "Interview scheduled and invitation emailed";
   }
   if (emailStatus === INTERVIEW_EMAIL_STATUS.FAILED) {
     return "Interview scheduled, but the email provider did not accept the invitation.";
+  }
+  if (opts?.emailQueued) {
+    return "Interview scheduled. Invitation email is being sent.";
   }
   return "Interview scheduled. Invitation was not emailed because SMTP_USER and SMTP_PASS are not set in backend/.env.";
 }

@@ -2,17 +2,6 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { ShareAchievementFlow } from "./ShareAchievementFlow";
 
-beforeAll(() => {
-  if (!("ResizeObserver" in globalThis)) {
-    class ResizeObserverStub {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    }
-    vi.stubGlobal("ResizeObserver", ResizeObserverStub);
-  }
-});
-
 const fields = [
   { id: "competency_name", label: "Achievement name" },
   { id: "learner_institution", label: "Issuer" },
@@ -37,6 +26,17 @@ function renderFlow(onCreateLink = vi.fn()) {
 }
 
 describe("share achievement flow", () => {
+  beforeAll(() => {
+    if (!("ResizeObserver" in globalThis)) {
+      class ResizeObserverStub {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+      vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+    }
+  });
+
   it("shows all-recruiters and public verification link options", () => {
     render(
       <ShareAchievementFlow

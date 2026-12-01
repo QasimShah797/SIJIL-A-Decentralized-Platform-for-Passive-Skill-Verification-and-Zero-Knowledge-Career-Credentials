@@ -93,6 +93,25 @@ type ShareRow = {
   revoked_at?: string | null;
 };
 
+const RECIPIENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/** Mirror backend shareVisibleToRecruiter — directory / all-recruiters / direct recipient. */
+function shareVisibleToRecruiter(row: ShareRow, recruiterUserId: string, now = Date.now()): boolean {
+  if (!row.learner_id || row.revoked_at) return false;
+  if (row.expires_at) {
+    const expires = new Date(row.expires_at).getTime();
+    if (!Number.isNaN(expires) && expires <= now) return false;
+  }
+  const payload = asRecord(row.disclosed_payload);
+  if (!payload) return false;
+  if (payload.shareKind === "direct-recruiter") {
+    const recipient = asText(payload.recipientUserId);
+    return Boolean(recipient && RECIPIENT_ID.test(recipient) && recipient === recruiterUserId);
+  }
+  if (payload.shareKind === "all-recruiters") return true;
+  return payload.audience === "recruiter-directory";
+}
+
 type ContextCandidate = {
   id: string;
   name: string;
@@ -156,16 +175,31 @@ function toMatchError(error: unknown): MatchError {
   return new MatchError("UPSTREAM_EMPTY", 502);
 }
 
+async function fetchWithTimeout(url: string, init: RequestInit, ms = 25_000): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw new MatchError("UPSTREAM_EMPTY", 504, `Model timed out after ${ms}ms`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function geminiGenerate(prompt: string, useSchema: boolean): Promise<unknown> {
   const key = Deno.env.get("GEMINI_API_KEY");
   if (!key) throw new MatchError("UPSTREAM_EMPTY", 503);
   const generationConfig: Record<string, unknown> = {
     temperature: 0.2,
-    maxOutputTokens: 2048,
+    maxOutputTokens: 1024,
     responseMimeType: "application/json",
   };
   if (useSchema) generationConfig.responseSchema = ANSWER_SCHEMA;
-  const res = await fetch(
+  const res = await fetchWithTimeout(
     `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
     {
       method: "POST",
@@ -226,7 +260,7 @@ async function askGemini(prompt: string): Promise<unknown> {
 async function askGroq(prompt: string): Promise<unknown> {
   const key = Deno.env.get("GROQ_API_KEY");
   if (!key) throw new MatchError("UPSTREAM_EMPTY", 503);
-  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+  const res = await fetchWithTimeout("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
     body: JSON.stringify({
@@ -315,11 +349,18 @@ Deno.serve(async (req) => {
       ? (body as { candidateIds: unknown[] }).candidateIds.filter((id): id is string => typeof id === "string").slice(0, 20)
       : [];
 
-    const { data: shareRows, error: shareError } = await userClient
+    // Service role: RLS no longer lets recruiters SELECT directory shares with their JWT
+    // (dashboard loads via Express). Auth/role already checked above; filter visibility in code.
+    const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    if (!serviceKey) return fail(503, "UPSTREAM", "SIJIL Match is not configured yet.");
+    const admin = createClient(Deno.env.get("SUPABASE_URL")!, serviceKey);
+
+    const { data: shareRows, error: shareError } = await admin
       .from("selective_disclosure_presentations")
       .select("learner_id, disclosed_payload, created_at, expires_at, revoked_at")
       .is("revoked_at", null)
-      .limit(200);
+      .order("created_at", { ascending: false })
+      .limit(500);
     if (shareError) {
       const detail = `${shareError.code ?? ""} ${shareError.message ?? ""}`;
       const missing = /does not exist|not found|PGRST205/i.test(detail);
@@ -327,16 +368,9 @@ Deno.serve(async (req) => {
     }
 
     const now = Date.now();
-    const active = ((shareRows ?? []) as ShareRow[]).filter((row) => {
-      if (!row.learner_id || row.revoked_at) return false;
-      const payload = row.disclosed_payload;
-      if (!payload || typeof payload !== "object" || (payload as { audience?: unknown }).audience !== "recruiter-directory") {
-        return false;
-      }
-      if (!row.expires_at) return true;
-      const expires = new Date(row.expires_at).getTime();
-      return Number.isNaN(expires) || expires > now;
-    });
+    const active = ((shareRows ?? []) as ShareRow[]).filter((row) =>
+      shareVisibleToRecruiter(row, userData.user.id, now),
+    );
     const byLearner = new Map<string, ShareRow[]>();
     for (const row of active) {
       const id = row.learner_id as string;
@@ -357,7 +391,7 @@ Deno.serve(async (req) => {
       });
     }
 
-    const { data: profiles } = await userClient
+    const { data: profiles } = await admin
       .from("learner_profiles")
       .select("user_id, full_name")
       .in("user_id", learnerIds);

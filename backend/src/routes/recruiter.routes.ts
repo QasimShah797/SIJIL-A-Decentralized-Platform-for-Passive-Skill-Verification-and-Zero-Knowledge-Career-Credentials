@@ -16,6 +16,7 @@ import {
   listInterviews,
   cancelInterview,
   resendInterviewEmail,
+  updateInterviewLocation,
 } from "../controllers/interview.controller";
 import {
   verifyAssessmentPolicy,
@@ -94,5 +95,6 @@ router.post("/interviews", asyncHandler(scheduleInterview));
 router.get("/interviews", asyncHandler(listInterviews));
 router.post("/interviews/:id/cancel", asyncHandler(cancelInterview));
 router.post("/interviews/:id/resend-email", asyncHandler(resendInterviewEmail));
+router.post("/interviews/:id/location", asyncHandler(updateInterviewLocation));
 
 export default router;

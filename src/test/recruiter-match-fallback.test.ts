@@ -197,6 +197,44 @@ describe("fallback match ranking", () => {
     expect(parseMatchQuery("Who has at least 3 verified evidence").count).toEqual({ metric: "verifiedEvidence", operator: ">=", value: 3 });
   });
 
+  it("parses natural-language recruitment queries without inventing experience levels", () => {
+    const junior = parseMatchQuery("I need a junior software engineer with strong Java skills.");
+    expect(junior.requiredSkills.map((skill) => skill.toLowerCase())).toContain("java");
+    expect(junior.requiredSkills.join(" ").toLowerCase()).not.toMatch(/junior|strong/);
+    expect(junior.intent).toBe("filter");
+
+    const multi = parseMatchQuery("Find candidates with Java and Python skills.");
+    expect(multi.requiredSkills.map((skill) => normalizeSkill(skill)).sort()).toEqual(["java", "python"]);
+    expect(multi.intent).toBe("filter");
+
+    const frontend = parseMatchQuery("Find a frontend developer with React and TypeScript experience.");
+    expect(frontend.requiredSkills.map((skill) => normalizeSkill(skill)).sort()).toEqual(["react", "typescript"]);
+    expect(frontend.competencies).toContain("frontend");
+
+    const practical = parseMatchQuery("Find candidates with Java practical scores above 70%.");
+    expect(practical.practicalScore).toEqual({ skill: "Java", operator: ">", value: 70 });
+    expect(practical.requiredSkills.map((skill) => normalizeSkill(skill))).toContain("java");
+  });
+
+  it("filters Java and Python candidates from shared skills only", () => {
+    const javaPython = candidate("jp", {
+      name: "JP",
+      verifiedSkills: ["Java", "Python"],
+      skillStats: [
+        { skill: "Java", verified: 1, corroborating: 0 },
+        { skill: "Python", verified: 1, corroborating: 0 },
+      ],
+    });
+    const onlyJava = candidate("j", {
+      name: "J",
+      verifiedSkills: ["Java"],
+      skillStats: [{ skill: "Java", verified: 2, corroborating: 0 }],
+    });
+    const answer = buildFallbackMatchAnswer("Find candidates with Java and Python skills.", [javaPython, onlyJava]);
+    expect(answer.candidates.find((row) => row.id === "jp")?.matchLevel).toBe("full");
+    expect(answer.candidates.find((row) => row.id === "j")?.matchLevel).toBe("partial");
+  });
+
   it("treats Typescript, TypeScript, and typescript as the same skill", () => {
     expect(normalizeSkill("Typescript")).toBe(normalizeSkill("TypeScript"));
     expect(normalizeSkill("typescript")).toBe("typescript");

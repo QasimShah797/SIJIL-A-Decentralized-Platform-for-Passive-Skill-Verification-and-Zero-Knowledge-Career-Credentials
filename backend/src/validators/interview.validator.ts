@@ -52,3 +52,7 @@ export const scheduleInterviewSchema = z
 export const listInterviewsQuerySchema = z.object({
   candidateId: z.string().uuid().optional(),
 });
+
+export const updateInterviewLocationSchema = z.object({
+  locationOrLink: z.string().trim().min(3).max(2000),
+});

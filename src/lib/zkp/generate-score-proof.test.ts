@@ -21,11 +21,6 @@ const wasm = new Uint8Array(readFileSync(path.join(buildDir, "score_threshold.wa
 const zkey = new Uint8Array(readFileSync(path.join(buildDir, "score_threshold_final.zkey")));
 const verificationKeyBytes = new Uint8Array(readFileSync(path.join(buildDir, "verification_key.json")));
 
-afterAll(async () => {
-  const curve = (globalThis as { curve_bn128?: { terminate?: () => Promise<void> } }).curve_bn128;
-  if (curve?.terminate) await curve.terminate();
-});
-
 async function witness() {
   const mod = await import("../../../circuits/score-threshold-v1/src/commitment.mjs") as {
     decimal: (value: bigint | number) => string;
@@ -40,6 +35,11 @@ async function witness() {
 }
 
 describe("browser score proof", () => {
+  afterAll(async () => {
+    const curve = (globalThis as { curve_bn128?: { terminate?: () => Promise<void> } }).curve_bn128;
+    if (curve?.terminate) await curve.terminate();
+  });
+
   it("generates a real Groth16 proof that threshold 60 verifies", async () => {
     const proof = await generateScoreThresholdProof({
       credentialId: "urn:uuid:sijil:test:circuits",

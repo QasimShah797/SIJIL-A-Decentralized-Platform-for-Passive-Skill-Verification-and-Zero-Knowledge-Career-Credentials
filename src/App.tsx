@@ -49,8 +49,6 @@ import RecruiterCandidateSummary from "./pages/recruiter/CandidateSummary";
 import RecruiterCompare from "./pages/recruiter/Compare";
 import RecruiterVerificationRequests from "./pages/recruiter/VerificationRequests";
 import RecruiterInterviews from "./pages/recruiter/Interviews";
-import RecruiterJobs from "./pages/recruiter/Jobs";
-import RecruiterJobDetail from "./pages/recruiter/JobDetail";
 import RecruiterProfile from "./pages/recruiter/Profile";
 import RecruiterGitHubProof from "./pages/recruiter/GitHubProof";
 
@@ -131,8 +129,6 @@ const App = () => (
           <Route path="/recruiter/dashboard" element={<RR><RecruiterDashboard /></RR>} />
           <Route path="/recruiter" element={<RR><RecruiterDashboard /></RR>} />
           <Route path="/recruiter/search" element={<RR><RecruiterSearch /></RR>} />
-          <Route path="/recruiter/jobs" element={<RR><RecruiterJobs /></RR>} />
-          <Route path="/recruiter/jobs/:jobId" element={<RR><RecruiterJobDetail /></RR>} />
           <Route path="/recruiter/interviews" element={<RR><RecruiterInterviews /></RR>} />
           <Route path="/recruiter/verification-requests" element={<RR>{ZKP_UI_ENABLED ? <RecruiterVerificationRequests /> : <Navigate to="/recruiter/search" replace />}</RR>} />
           <Route path="/recruiter/profile" element={<RR><RecruiterProfile /></RR>} />

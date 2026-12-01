@@ -5,6 +5,7 @@ import { clientErrorMessage } from "../middleware/error.middleware";
 import {
   finishInvitationDelivery,
   interviewSaveFailure,
+  queueInvitationDelivery,
   scheduleResultMessage,
 } from "./interview-delivery";
 
@@ -58,5 +59,28 @@ describe("interview invitation delivery", () => {
     });
     assert.equal(status, "not_sent");
     assert.match(scheduleResultMessage(status), /SMTP_USER and SMTP_PASS/);
+  });
+
+  it("reports a queued invitation when SMTP will send in the background", () => {
+    assert.match(
+      scheduleResultMessage("not_sent", { emailQueued: true }),
+      /Invitation email is being sent/,
+    );
+  });
+
+  it("queues invitation delivery without blocking the caller", async () => {
+    let marked = "";
+    queueInvitationDelivery({
+      send: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { delivered: true };
+      },
+      mark: async (status) => {
+        marked = status;
+      },
+    });
+    assert.equal(marked, "");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(marked, "sent");
   });
 });

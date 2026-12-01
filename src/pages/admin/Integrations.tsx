@@ -116,6 +116,7 @@ export default function AdminIntegrations() {
   }
 
   const connected = Boolean(status?.connected);
+  const needsReauth = status?.tokenStatus === "needs_reauth";
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-background via-background to-secondary/30">
@@ -147,6 +148,13 @@ export default function AdminIntegrations() {
           </p>
         </div>
 
+        {needsReauth ? (
+          <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950" role="status">
+            Google Calendar access expired or was revoked. Click <strong>Reconnect Google Calendar</strong> with
+            the SIJIL Calendar owner Google account so recruiters can generate Meet links again.
+          </div>
+        ) : null}
+
         <section className="rounded-2xl border border-border/70 bg-card/95 p-6 shadow-sm">
           <div className="flex items-start gap-4">
             <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10 text-primary">
@@ -173,7 +181,7 @@ export default function AdminIntegrations() {
           <div className="mt-6 flex flex-wrap gap-2">
             <Button type="button" onClick={() => void onConnect()} disabled={busy || loading}>
               <Link2 className="mr-2 h-4 w-4" />
-              {connected ? "Reconnect Google Calendar" : "Connect Google Calendar"}
+              {connected || needsReauth ? "Reconnect Google Calendar" : "Connect Google Calendar"}
             </Button>
             {connected || status?.tokenStatus ? (
               <Button

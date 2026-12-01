@@ -5,7 +5,6 @@ import { useEffect, useState, type ReactNode } from "react";
 import {
   LayoutDashboard,
   Users,
-  Briefcase,
   CalendarClock,
   BadgeCheck,
   UserCircle,
@@ -45,7 +44,8 @@ type NavItem = {
 
 type NavGroup = { label: string; items: NavItem[] };
 
-function recruiterNav(dashboardLayout: boolean): NavGroup[] {
+/** Single shared recruiter sidebar config — same labels on every page. */
+function recruiterNav(): NavGroup[] {
   return [
     {
       label: "Overview",
@@ -59,7 +59,7 @@ function recruiterNav(dashboardLayout: boolean): NavGroup[] {
       ],
     },
     {
-      label: dashboardLayout ? "Account" : "Profile",
+      label: "Profile",
       items: [
         {
           to: "/recruiter/profile",
@@ -70,18 +70,13 @@ function recruiterNav(dashboardLayout: boolean): NavGroup[] {
       ],
     },
     {
-      label: dashboardLayout ? "Recruitment" : "Talent",
+      label: "Talent",
       items: [
-        { to: "/recruiter/search", icon: Users, label: dashboardLayout ? "Shared Profiles" : "Directory" },
-        { to: "/recruiter/jobs", icon: Briefcase, label: "Jobs" },
+        { to: "/recruiter/search", icon: Users, label: "Directory" },
         { to: "/recruiter/interviews", icon: CalendarClock, label: "Interviews" },
-        ...(dashboardLayout ? [{ to: "/recruiter/compare", icon: BadgeCheck, label: "Compare Candidates" }] : []),
+        { to: "/recruiter/compare", icon: BadgeCheck, label: "Compare Candidates" },
       ],
     },
-    ...(!dashboardLayout ? [{
-      label: "Review",
-      items: [{ to: "/recruiter/compare", icon: BadgeCheck, label: "Compare" }],
-    }] : []),
   ];
 }
 
@@ -353,7 +348,7 @@ export function RecruiterWorkspaceShell({
   }, [sidebarCollapsed]);
 
   const isDark = variant === "dashboard";
-  const groups = recruiterNav(dashboardLayout);
+  const groups = recruiterNav();
 
   const handleSignOut = () => {
     void signOut().then(() => navigate("/login/recruiter"));
@@ -383,7 +378,7 @@ export function RecruiterWorkspaceShell({
   const sidebar = <SidebarContent {...sidebarProps} />;
 
   return (
-    <div className={cn("flex min-h-screen w-full flex-col", isDark ? "learner-shell-dashboard" : "learner-shell-profile", dashboardLayout && "recruiter-dashboard-shell")}>
+    <div className={cn("flex h-svh max-h-svh w-full flex-col overflow-hidden", isDark ? "learner-shell-dashboard" : "learner-shell-profile", dashboardLayout && "recruiter-dashboard-shell")}>
       <header
         className={cn(
           "sticky top-0 z-40 flex h-16 w-full shrink-0 items-center",

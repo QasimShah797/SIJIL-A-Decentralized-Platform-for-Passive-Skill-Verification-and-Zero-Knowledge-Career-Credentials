@@ -60,9 +60,37 @@ export interface ScheduledInterviewView {
   createdAt: string;
 }
 
+/** True when a stored URL is not a usable video meeting link (app pages, localhost profiles, etc.). */
+export function isInvalidMeetingUrl(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  let url: URL;
+  try {
+    url = new URL(trimmed.includes("://") ? trimmed : `https://${trimmed}`);
+  } catch {
+    return false;
+  }
+  const host = url.hostname.toLowerCase();
+  const path = url.pathname.toLowerCase();
+  if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host.endsWith(".localhost")) {
+    return true;
+  }
+  if (
+    path.includes("/recruiter/candidate/")
+    || path.includes("/learner/interviews")
+    || path.includes("/recruiter/interviews")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** Returns an http(s) meeting href only when the value looks like a real joinable meeting link. */
 export function interviewMeetingHref(value: string): string | null {
   const trimmed = value.trim();
-  return /^https?:\/\//i.test(trimmed) ? trimmed : null;
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  if (isInvalidMeetingUrl(trimmed)) return null;
+  return trimmed;
 }
 
 export function formatInterviewDateTime(iso: string, timeZone?: string | null): string {

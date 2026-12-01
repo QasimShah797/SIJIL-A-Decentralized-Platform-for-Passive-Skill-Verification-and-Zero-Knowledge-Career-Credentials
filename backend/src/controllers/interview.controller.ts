@@ -8,9 +8,11 @@ import { paramString } from "../utils/params";
 import { callerFromRequest } from "../services/learner-access";
 import { INTERVIEW_EMAIL_STATUS } from "../constants/interview";
 import { scheduleResultMessage } from "../services/interview-delivery";
+import { isSmtpConfigured } from "../utils/mailer";
 import {
   listInterviewsQuerySchema,
   scheduleInterviewSchema,
+  updateInterviewLocationSchema,
 } from "../validators/interview.validator";
 
 export async function scheduleInterview(req: Request, res: Response): Promise<Response> {
@@ -21,7 +23,13 @@ export async function scheduleInterview(req: Request, res: Response): Promise<Re
     callerFromRequest(req),
     req.accessToken,
   );
-  return sendSuccess(res, interview, scheduleResultMessage(interview.emailStatus), 201);
+  const emailQueued = interview.emailStatus === INTERVIEW_EMAIL_STATUS.NOT_SENT && isSmtpConfigured();
+  return sendSuccess(
+    res,
+    interview,
+    scheduleResultMessage(interview.emailStatus, { emailQueued }),
+    201,
+  );
 }
 
 export async function listMyInterviews(req: Request, res: Response): Promise<Response> {
@@ -50,4 +58,16 @@ export async function resendInterviewEmail(req: Request, res: Response): Promise
   const interviewId = paramString(req.params.id, "id");
   const interview = await interviewService.resendEmail(req.user!.id, interviewId, req.accessToken);
   return sendSuccess(res, interview, "Interview email sent");
+}
+
+export async function updateInterviewLocation(req: Request, res: Response): Promise<Response> {
+  const interviewId = paramString(req.params.id, "id");
+  const { locationOrLink } = updateInterviewLocationSchema.parse(req.body);
+  const interview = await interviewService.updateLocation(
+    req.user!.id,
+    interviewId,
+    locationOrLink,
+    req.accessToken,
+  );
+  return sendSuccess(res, interview, "Meeting details updated");
 }

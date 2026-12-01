@@ -1,14 +1,30 @@
 import { useState } from "react";
-import { ArrowRight, Search, ChevronRight, ListFilter, Loader2, RefreshCw, X } from "lucide-react";
+import {
+  ArrowRight,
+  Bookmark,
+  Search,
+  ChevronRight,
+  GitCompare,
+  ListFilter,
+  Loader2,
+  RefreshCw,
+  X,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { CandidateView } from "@/lib/db/candidates";
+import { fetchCandidateDetail } from "@/lib/db/shared-credentials";
 import type { CandidateSkill } from "@/lib/sijil-data";
-import { buildFallbackMatchAnswer } from "@/lib/recruiter-match-fallback";
+import {
+  buildFallbackMatchAnswer,
+  refineMatchAnswerForPracticalScores,
+} from "@/lib/recruiter-match-fallback";
 import type { RecruiterMatchAnswer } from "@/lib/recruiter-match-response";
+import { parseMatchQuery } from "@/lib/recruiter-skills";
 import { useRecruiterMatch } from "@/hooks/useRecruiterMatch";
 import { cn } from "@/lib/utils";
 
 const FALLBACK_CODES = new Set(["UPSTREAM", "UPSTREAM_HTTP", "UPSTREAM_EMPTY", "UPSTREAM_BLOCKED", "UPSTREAM_TRUNCATED", "BAD_JSON", "NOT_FOUND", "UNKNOWN"]);
+const MAX_COMPARE = 3;
 
 function failureCopy(code: string): string {
   if (code === "AUTH") return "Sign in as a recruiter to use live matching.";
@@ -66,24 +82,49 @@ export function SijilMatchBot({
   selectedIds = [],
   onClearSelection,
   onResultIds,
+  shortlistedIds = [],
+  onToggleShortlist,
+  shortlistDisabled = false,
+  onCompare,
 }: {
   candidates: CandidateView[];
   candidateSkills?: Record<string, CandidateSkill[]>;
   onOpenCandidate: (id: string) => void;
-  onCompare?: (leftId: string, rightId: string) => void;
   selectedIds?: string[];
   onClearSelection?: () => void;
   onResultIds?: (ids: string[] | null) => void;
+  shortlistedIds?: string[];
+  onToggleShortlist?: (id: string) => void;
+  shortlistDisabled?: boolean;
+  onCompare?: (ids: string[]) => void;
 }) {
   const [input, setInput] = useState("");
   const [lastQuestion, setLastQuestion] = useState("");
   const [fallback, setFallback] = useState<RecruiterMatchAnswer | null>(null);
   const [failureDetail, setFailureDetail] = useState<{ code: string; status: number | null; upstreamMessage: string | null } | null>(null);
+  const [compareIds, setCompareIds] = useState<string[]>([]);
   const { ask, data, status, error, reset } = useRecruiterMatch();
   const names = new Map(candidates.map((candidate) => [candidate.id, candidate.name]));
 
   const usableMatches = (answer: RecruiterMatchAnswer | null | undefined) =>
     (answer?.candidates ?? []).filter((candidate) => candidate.matchLevel !== "none");
+
+  const applyPracticalFilter = async (question: string, answer: RecruiterMatchAnswer, pool: CandidateView[]) => {
+    const known = pool.flatMap((candidate) => [
+      ...(candidate.verifiedSkills ?? []),
+      ...(candidate.searchableSkills ?? []),
+      candidate.topSkill,
+    ].filter(Boolean) as string[]);
+    const query = parseMatchQuery(question, known);
+    if (!query.practicalScore) return answer;
+    return refineMatchAnswerForPracticalScores(
+      question,
+      answer,
+      pool,
+      fetchCandidateDetail,
+      candidateSkills,
+    );
+  };
 
   const submit = (question: string) => {
     const text = question.trim();
@@ -92,17 +133,24 @@ export function SijilMatchBot({
     setLastQuestion(text);
     setFallback(null);
     setFailureDetail(null);
+    setCompareIds([]);
     const pool = selectedIds.length
       ? candidates.filter((candidate) => selectedIds.includes(candidate.id))
       : candidates;
     void ask(text, {
       candidateIds: selectedIds,
       allowedIds: candidates.map((candidate) => candidate.id),
-    }).then((result) => {
+    }).then(async (result) => {
       if (!result || result.stale) return;
 
       const liveMatches = usableMatches(result.answer);
       if (result.answer && liveMatches.length > 0) {
+        const refined = await applyPracticalFilter(text, result.answer, pool);
+        if (refined !== result.answer) {
+          setFallback(refined);
+          onResultIds?.(usableMatches(refined).map((candidate) => candidate.id));
+          return;
+        }
         onResultIds?.(liveMatches.map((candidate) => candidate.id));
         return;
       }
@@ -111,7 +159,8 @@ export function SijilMatchBot({
       if (result.code === "AUTH") return;
       if (result.code === "RATE" && pool.length === 0) return;
 
-      const local = buildFallbackMatchAnswer(text, pool, candidateSkills);
+      let local = buildFallbackMatchAnswer(text, pool, candidateSkills);
+      local = await applyPracticalFilter(text, local, pool);
       const localMatches = usableMatches(local);
       if (localMatches.length === 0 && result.answer) {
         // Keep the live "no match" / other message when local also has nothing.
@@ -129,6 +178,14 @@ export function SijilMatchBot({
       );
       setFallback(local);
       onResultIds?.(localMatches.map((candidate) => candidate.id));
+    });
+  };
+
+  const toggleCompare = (id: string) => {
+    setCompareIds((current) => {
+      if (current.includes(id)) return current.filter((item) => item !== id);
+      if (current.length >= MAX_COMPARE) return current;
+      return [...current, id];
     });
   };
 
@@ -204,13 +261,20 @@ export function SijilMatchBot({
               fallbackActive={fallbackActive}
               failureDetail={failureDetail}
               names={names}
+              compareIds={compareIds}
+              shortlistedIds={shortlistedIds}
+              shortlistDisabled={shortlistDisabled}
+              onToggleCompare={toggleCompare}
+              onToggleShortlist={onToggleShortlist}
               onOpenCandidate={onOpenCandidate}
+              onCompareSelected={onCompare ? () => onCompare(compareIds) : undefined}
               onRetry={() => submit(lastQuestion)}
               onShow={(ids) => onResultIds?.(ids)}
               onReset={() => {
                 reset();
                 setFallback(null);
                 setFailureDetail(null);
+                setCompareIds([]);
                 onResultIds?.(null);
               }}
             />
@@ -226,7 +290,13 @@ function MatchResults({
   fallbackActive,
   failureDetail,
   names,
+  compareIds,
+  shortlistedIds,
+  shortlistDisabled,
+  onToggleCompare,
+  onToggleShortlist,
   onOpenCandidate,
+  onCompareSelected,
   onRetry,
   onShow,
   onReset,
@@ -235,7 +305,13 @@ function MatchResults({
   fallbackActive?: boolean;
   failureDetail?: { code: string; status: number | null; upstreamMessage?: string | null } | null;
   names: Map<string, string>;
+  compareIds: string[];
+  shortlistedIds: string[];
+  shortlistDisabled?: boolean;
+  onToggleCompare: (id: string) => void;
+  onToggleShortlist?: (id: string) => void;
   onOpenCandidate: (id: string) => void;
+  onCompareSelected?: () => void;
   onRetry: () => void;
   onShow: (ids: string[]) => void;
   onReset: () => void;
@@ -291,10 +367,23 @@ function MatchResults({
             </p>
           ) : null}
         </div>
-        <Button type="button" variant="ghost" size="sm" className="rounded-xl text-[#64748b]" onClick={onReset}>
-          <X className="h-3.5 w-3.5" />
-          Clear
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {compareIds.length >= 2 && onCompareSelected ? (
+            <Button
+              type="button"
+              size="sm"
+              className="rounded-xl bg-[#023E8A] hover:bg-[#012A5C]"
+              onClick={onCompareSelected}
+            >
+              <GitCompare className="h-3.5 w-3.5" />
+              Compare ({compareIds.length})
+            </Button>
+          ) : null}
+          <Button type="button" variant="ghost" size="sm" className="rounded-xl text-[#64748b]" onClick={onReset}>
+            <X className="h-3.5 w-3.5" />
+            Clear
+          </Button>
+        </div>
       </div>
 
       {data.intent === "other" && matched.length === 0 ? (
@@ -326,6 +415,8 @@ function MatchResults({
               .map((item) => cleanDisplayText(item))
               .filter(Boolean)
               .slice(0, 2);
+            const shortlisted = shortlistedIds.includes(candidate.id);
+            const compareSelected = compareIds.includes(candidate.id);
 
             return (
               <li
@@ -375,14 +466,51 @@ function MatchResults({
                     ) : null}
                   </div>
                 </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  className="w-full shrink-0 rounded-xl bg-[#023E8A] hover:bg-[#012A5C] sm:w-auto"
-                  onClick={() => onOpenCandidate(candidate.id)}
-                >
-                  Review
-                </Button>
+                <div className="flex w-full shrink-0 flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="rounded-xl bg-[#023E8A] hover:bg-[#012A5C]"
+                    onClick={() => onOpenCandidate(candidate.id)}
+                  >
+                    View profile
+                  </Button>
+                  {onToggleShortlist ? (
+                    <button
+                      type="button"
+                      aria-label={shortlisted ? `Remove ${name} from shortlist` : `Shortlist ${name}`}
+                      aria-pressed={shortlisted}
+                      disabled={shortlistDisabled}
+                      onClick={() => onToggleShortlist(candidate.id)}
+                      className={cn(
+                        "inline-flex h-9 w-9 items-center justify-center rounded-xl border transition",
+                        shortlisted
+                          ? "border-[#023E8A]/30 bg-[#e8eef7] text-[#023E8A]"
+                          : "border-[#e2e8f0] text-[#64748b] hover:text-[#023E8A]",
+                        shortlistDisabled && "opacity-50",
+                      )}
+                    >
+                      <Bookmark className={cn("h-4 w-4", shortlisted && "fill-current")} />
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    aria-label={compareSelected ? `Remove ${name} from compare` : `Add ${name} to compare`}
+                    aria-pressed={compareSelected}
+                    disabled={!compareSelected && compareIds.length >= MAX_COMPARE}
+                    onClick={() => onToggleCompare(candidate.id)}
+                    className={cn(
+                      "inline-flex h-9 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold transition",
+                      compareSelected
+                        ? "border-[#023E8A]/30 bg-[#e8eef7] text-[#023E8A]"
+                        : "border-[#e2e8f0] text-[#64748b] hover:text-[#023E8A]",
+                      !compareSelected && compareIds.length >= MAX_COMPARE && "cursor-not-allowed opacity-50",
+                    )}
+                  >
+                    <GitCompare className="h-3.5 w-3.5" />
+                    Compare
+                  </button>
+                </div>
               </li>
             );
           })}

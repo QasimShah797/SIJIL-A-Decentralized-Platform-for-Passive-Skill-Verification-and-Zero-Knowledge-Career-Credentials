@@ -33,5 +33,7 @@ export const supabase = createClient(supabaseUrl, VITE_SUPABASE_ANON_KEY, {
     storage: localStorage,
     persistSession: true,
     autoRefreshToken: true,
+    detectSessionInUrl: true,
+    flowType: "implicit",
   },
 });

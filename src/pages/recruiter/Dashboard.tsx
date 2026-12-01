@@ -118,6 +118,10 @@ export default function RecruiterDashboard() {
             selectedIds={tab === "shortlist" ? selected : []}
             onResultIds={setFocusIds}
             onOpenCandidate={(id) => navigate("/recruiter/candidate/" + id)}
+            shortlistedIds={selected}
+            shortlistDisabled={updatingShortlist || shortlistMode === "unknown"}
+            onToggleShortlist={toggleShortlist}
+            onCompare={(ids) => navigate("/recruiter/compare?" + new URLSearchParams({ ids: ids.slice(0, 3).join(",") }))}
           />
         </section>
         <section className="recruiter-dashboard-card" aria-labelledby="recruiter-shared-profiles">
@@ -137,7 +141,7 @@ export default function RecruiterDashboard() {
               </button>
             ))}
             {tab === "shortlist" && selected.length >= 2 && (
-              <Link to={"/recruiter/compare?" + new URLSearchParams({ ids: selected.join(",") })}
+              <Link to={"/recruiter/compare?" + new URLSearchParams({ ids: selected.slice(0, 3).join(",") })}
                 className="ml-auto text-xs font-semibold text-sijil-blue hover:underline">Compare shortlisted</Link>
             )}
             {focusIds && <button type="button" className="ml-auto text-xs text-sijil-blue underline" onClick={() => setFocusIds(null)}>Clear filter</button>}

@@ -132,9 +132,8 @@ export function ScheduleInterviewDialog({
         });
       } else {
         toast({
-          title: "Interview scheduled, but the email was not sent",
-          description: "The interview is saved. Email delivery is not configured. Set SMTP_USER and SMTP_PASS in backend/.env, restart the backend, then resend from Interviews.",
-          variant: "destructive",
+          title: "Interview scheduled",
+          description: "The interview is saved with the meeting details. The invitation email is being sent to the learner.",
         });
       }
       onOpenChange(false);
@@ -160,10 +159,22 @@ export function ScheduleInterviewDialog({
   const control = "h-11 rounded-xl border-slate-300 bg-white px-3.5 text-sm text-slate-950 sm:h-12 sm:text-base";
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (submitting && !next) return;
+        onOpenChange(next);
+      }}
+    >
       <DialogContent
         overlayClassName="bg-slate-950/65"
         className="max-h-[calc(100dvh-1.5rem)] w-[calc(100%-1.5rem)] gap-5 overflow-y-auto rounded-2xl border-slate-200 bg-white p-5 shadow-2xl sm:max-w-2xl sm:gap-7 sm:p-8 [&>button]:right-5 [&>button]:top-5 [&>button]:bg-transparent [&>button]:text-[#112557] sm:[&>button]:right-7 sm:[&>button]:top-7 [&>button>svg]:size-5"
+        onPointerDownOutside={(event) => {
+          if (submitting) event.preventDefault();
+        }}
+        onEscapeKeyDown={(event) => {
+          if (submitting) event.preventDefault();
+        }}
       >
         <DialogHeader className="pr-8 text-left">
           <DialogTitle className="text-2xl font-bold text-[#112557] sm:text-3xl">Schedule Interview</DialogTitle>
@@ -248,7 +259,7 @@ export function ScheduleInterviewDialog({
               </div>
               {meetUnavailable && (
                 <p className="mt-3 text-sm text-slate-700" role="alert">
-                  Automatic Google Meet is unavailable. Enter a meeting URL to send the invitation.
+                  Automatic Google Meet is unavailable because the SIJIL admin Google Calendar connection is missing or needs re-authorization. An admin must reconnect at /admin/integrations, or enter a meeting URL here to send the invitation.
                 </p>
               )}
               {meetingLinkMode === "manual" && (
@@ -286,9 +297,9 @@ export function ScheduleInterviewDialog({
             <Button type="button" variant="outline" className="h-11 rounded-xl border-sijil-blue px-6 font-semibold text-sijil-blue" onClick={() => onOpenChange(false)} disabled={submitting}>
               Close
             </Button>
-            <Button type="submit" disabled={submitting} className="h-11 rounded-xl bg-sijil-blue px-6 font-semibold text-white hover:bg-sijil-blue/90">
+            <Button type="submit" disabled={submitting} aria-busy={submitting} className="h-11 rounded-xl bg-sijil-blue px-6 font-semibold text-white hover:bg-sijil-blue/90">
               <CalendarClock className="mr-1.5 h-4 w-4" />
-              {submitting ? "Scheduling…" : "Send invitation"}
+              {submitting ? "Scheduling interview…" : "Send invitation"}
             </Button>
           </DialogFooter>
         </form>

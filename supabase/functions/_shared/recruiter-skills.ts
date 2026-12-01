@@ -148,13 +148,33 @@ export type CountFilter = {
   value: number;
 };
 
+export type PracticalScoreFilter = {
+  /** Named skill when present; otherwise any disclosed practical score. */
+  skill: string | null;
+  operator: CountOperator;
+  value: number;
+};
+
 export type MatchQuery = {
   intent: "filter" | "rank" | "compare" | "gap" | "summary" | "filter_count";
   requiredSkills: string[];
   competencies: string[];
   verifiedOnly: boolean;
   count: CountFilter | null;
+  practicalScore: PracticalScoreFilter | null;
 };
+
+const ROLE_COMPETENCY_HINTS: { pattern: RegExp; competencyId: string }[] = [
+  { pattern: /\b(frontend|front end|front-end)\b/, competencyId: "frontend" },
+  { pattern: /\b(backend|back end|back-end)\b/, competencyId: "backend" },
+  { pattern: /\b(full[\s-]?stack)\b/, competencyId: "full-stack" },
+  { pattern: /\b(mobile|android|ios)\b/, competencyId: "mobile" },
+  // Broad software roles only when a more specific track was not named.
+  { pattern: /\bsoftware\s+(?:engineer|developer)\b/, competencyId: "backend" },
+];
+
+/** Experience adjectives are ignored — they are not treated as disclosed skills. */
+const EXPERIENCE_NOISE = /\b(junior|senior|mid[\s-]?level|entry[\s-]?level|strong|excellent|good|experienced)\b/g;
 
 function parseCountFilter(text: string): CountFilter | null {
   let metric: CountMetric | null = null;
@@ -183,8 +203,55 @@ function parseCountFilter(text: string): CountFilter | null {
   return null;
 }
 
+function parsePracticalScoreFilter(text: string, knownSkills: string[] = []): PracticalScoreFilter | null {
+  const match = text.match(
+    /(?:([a-z0-9+#.]+(?:\s+[a-z0-9+#.]+){0,2})\s+)?practical\s+scores?\s+(above|over|greater than|more than|at least|below|under|less than|>=|>|<=|<)\s+(\d+)\s*%?/,
+  );
+  if (!match) return null;
+  const opRaw = match[2];
+  let operator: CountOperator = ">=";
+  if (opRaw === "above" || opRaw === "over" || opRaw === "greater than" || opRaw === "more than" || opRaw === ">") operator = ">";
+  else if (opRaw === "at least" || opRaw === ">=") operator = ">=";
+  else if (opRaw === "below" || opRaw === "under" || opRaw === "less than" || opRaw === "<") operator = "<";
+  else if (opRaw === "<=") operator = "<=";
+  const value = Number(match[3]);
+  if (!Number.isFinite(value)) return null;
+
+  const skillRaw = (match[1] ?? "").trim();
+  let skill: string | null = null;
+  if (skillRaw && !COMPETENCY_LABELS.has(skillRaw) && !/^(with|have|has|find|need|strong)$/.test(skillRaw)) {
+    const pool = [...knownSkills, ...TAXONOMY.flatMap((entry) => entry.skills)];
+    const named = pool.find((item) => normalizeSkill(item) === normalizeSkill(skillRaw) || skillsMatch(item, skillRaw));
+    skill = displaySkill(named ?? skillRaw);
+  }
+  return { skill, operator, value };
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** True when `token` appears as its own word(s), not merely as a substring. */
+function hasWordToken(text: string, token: string): boolean {
+  const needle = normalizeSemantic(token);
+  if (!needle) return false;
+  return new RegExp(`(^|\\s)${escapeRegExp(needle)}(\\s|$)`).test(text);
+}
+
+/**
+ * Strip explicitly extracted skill phrases before taxonomy / role scanning.
+ * Prevents "mobile" inside "Mobile App Development" from becoming the mobile track.
+ */
+function textWithoutNamedSkills(text: string, skills: { name: string }[]): string {
+  let remaining = text;
+  const phrases = skills
+    .map((skill) => normalizeSemantic(skill.name))
+    .filter((phrase) => phrase.length >= 3)
+    .sort((left, right) => right.length - left.length);
+  for (const phrase of phrases) {
+    remaining = remaining.replace(new RegExp(`(^|\\s)${escapeRegExp(phrase)}(?=\\s|$)`, "g"), "$1");
+  }
+  return remaining.replace(/\s+/g, " ").trim();
 }
 
 export function taxonomySkills(id: string): string[] {
@@ -193,22 +260,25 @@ export function taxonomySkills(id: string): string[] {
 
 /** Explicit skill names in the question win. Taxonomy expands only when none are named. */
 export function parseMatchQuery(question: string, knownSkills: string[] = []): MatchQuery {
-  const text = normalizeQuestionText(question);
+  const text = normalizeQuestionText(question).replace(EXPERIENCE_NOISE, " ").replace(/\s+/g, " ").trim();
+  const practicalScore = parsePracticalScoreFilter(text, knownSkills);
   const count = parseCountFilter(text);
-  if (count) {
+  // Practical score filters take priority over generic evidence counts.
+  if (count && !practicalScore) {
     return {
       intent: "filter_count",
       requiredSkills: [],
       competencies: [],
       verifiedOnly: count.metric === "verifiedEvidence",
       count,
+      practicalScore: null,
     };
   }
   const verifiedOnly = /\bverified\b/.test(text);
   const rankAsked = /\b(rank|best|strongest|better|stronger)\b/.test(text);
   const compareAsked = /\b(compare|versus)\b/.test(text) || /\bvs\b/.test(text);
   const gapAsked = /\b(gap|missing|without)\b/.test(text);
-  const filterAsked = /\b(show|with|who has|have|having)\b/.test(text);
+  const filterAsked = /\b(show|with|who has|have|having|find|need|looking for|looking for|hire|recruit)\b/.test(text);
   const pool = [...knownSkills, ...TAXONOMY.flatMap((entry) => entry.skills)];
   const phrases = [...new Set(pool.map((skill) => normalizeSkill(skill)).filter((skill) => skill.length >= 3 && !COMPETENCY_LABELS.has(skill)))]
     .sort((left, right) => right.length - left.length);
@@ -219,19 +289,31 @@ export function parseMatchQuery(question: string, knownSkills: string[] = []): M
     if (required.some((existing) => skillsMatch(existing.name, phrase))) continue;
     required.push({ name: displaySkill(phrase), at });
   }
+  if (practicalScore?.skill && !required.some((item) => skillsMatch(item.name, practicalScore.skill!))) {
+    required.unshift({ name: practicalScore.skill, at: 0 });
+  }
   required.sort((left, right) => left.at - right.at);
+  // Scan role/taxonomy on text with named skills removed so skill phrases cannot
+  // leak generic track keywords (e.g. "mobile" from "Mobile App Development").
+  const scanText = textWithoutNamedSkills(text, required);
+  const roleCompetencies = ROLE_COMPETENCY_HINTS
+    .filter((hint) => hint.pattern.test(scanText))
+    .map((hint) => hint.competencyId);
   const competencies = TAXONOMY
     .filter((entry) => {
-      if (entry.id === "full-stack") return text.includes("full stack") || text.includes("fullstack");
-      return new RegExp(`(^|\\s)${entry.id}(\\s|$)`).test(text) || skillsMatch(text, entry.label);
+      if (roleCompetencies.includes(entry.id)) return true;
+      if (entry.id === "full-stack") return scanText.includes("full stack") || scanText.includes("fullstack");
+      // Word-boundary only — never substring-match the whole question via skillsMatch.
+      return hasWordToken(scanText, entry.id) || hasWordToken(scanText, entry.label);
     })
     .map((entry) => entry.id)
-    .filter((id) => id !== "full-stack" || !competenciesHasSpecific(text));
+    .filter((id) => id !== "full-stack" || !competenciesHasSpecific(scanText));
   const namedCompetencies = required.length
-    ? competencies.filter((id) => id === "full-stack" || new RegExp(`(^|\\s)${id}(\\s|$)`).test(text))
+    ? competencies.filter((id) => id === "full-stack" || hasWordToken(scanText, id) || roleCompetencies.includes(id))
     : competencies;
   let intent: MatchQuery["intent"] = "summary";
-  if (compareAsked) intent = "compare";
+  if (practicalScore) intent = "filter";
+  else if (compareAsked) intent = "compare";
   else if (rankAsked) intent = "rank";
   else if (filterAsked && required.length) intent = "filter";
   else if (gapAsked) intent = "gap";
@@ -240,14 +322,18 @@ export function parseMatchQuery(question: string, knownSkills: string[] = []): M
   return {
     intent,
     requiredSkills: required.map((skill) => skill.name),
-    competencies: intent === "filter" && required.length ? [] : namedCompetencies,
+    // Keep explicitly named role tracks (frontend/backend/…) even when skills are listed.
+    competencies: intent === "filter" && required.length && !practicalScore
+      ? namedCompetencies.filter((id) => roleCompetencies.includes(id))
+      : namedCompetencies,
     verifiedOnly,
     count: null,
+    practicalScore,
   };
 }
 
 function competenciesHasSpecific(text: string): boolean {
-  return TAXONOMY.some((entry) => entry.id !== "full-stack" && (new RegExp(`(^|\\s)${entry.id}(\\s|$)`).test(text)));
+  return TAXONOMY.some((entry) => entry.id !== "full-stack" && hasWordToken(text, entry.id));
 }
 
 export function missingSkillNames(skillNames: string[], competency: CompetencyMatch): string[] {

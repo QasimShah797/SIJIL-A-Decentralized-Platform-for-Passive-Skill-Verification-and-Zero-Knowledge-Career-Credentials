@@ -9,9 +9,9 @@
     "build:dev": "vite build --mode development",
     "lint": "eslint .",
     "preview": "vite preview",
-    "test": "vitest run",
+    "test": "node scripts/run-vitest.mjs run",
     "typecheck": "tsc -p tsconfig.app.json --noEmit",
-    "test:watch": "vitest",
+    "test:watch": "node scripts/run-vitest.mjs",
     "supabase:deploy-github": "supabase functions deploy github-oauth-callback && supabase functions deploy github-sync && supabase functions deploy github-oauth-start --no-verify-jwt",
     "supabase:deploy-moodle": "supabase functions deploy moodle-sync"
   },

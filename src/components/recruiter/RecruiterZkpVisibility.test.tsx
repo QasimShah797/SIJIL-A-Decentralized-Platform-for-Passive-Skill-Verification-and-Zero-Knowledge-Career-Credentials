@@ -30,7 +30,7 @@ describe("recruiter ZKP visibility", () => {
       </MemoryRouter>,
     );
 
-    expect(screen.getByText("Approved")).toBeInTheDocument();
+    expect(screen.getByText("Test candidate")).toBeInTheDocument();
     expect(within(screen.getByRole("button", { name: /Approved disclosure/ })).getByText("1")).toBeInTheDocument();
     expect(screen.queryByText(/ZKP/i)).not.toBeInTheDocument();
     expect(screen.queryByText("17")).not.toBeInTheDocument();

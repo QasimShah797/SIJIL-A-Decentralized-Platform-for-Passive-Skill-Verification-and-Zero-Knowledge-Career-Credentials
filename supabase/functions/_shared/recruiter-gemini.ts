@@ -1,4 +1,5 @@
-export const GEMINI_MODEL_DEFAULT = "gemini-3.8-flash";
+/** Prefer Flash-Lite for recruiter match latency; override with GEMINI_MODEL secret if needed. */
+export const GEMINI_MODEL_DEFAULT = "gemini-3.5-flash-lite";
 
 export const ANSWER_SCHEMA: Record<string, unknown> = {
   type: "object",

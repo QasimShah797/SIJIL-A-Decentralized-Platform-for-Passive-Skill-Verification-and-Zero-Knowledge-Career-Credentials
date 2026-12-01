@@ -30,36 +30,38 @@ describe("candidate shared evidence rows", () => {
   });
 });
 
-it("renders only disclosed commit and assessment values in the expanded panels", () => {
-  render(createElement(RecruiterCompetencyDetail, {
-    section: "evidence",
-    card: {
-      ...card,
-      payload: {
-        competency: { competencyId: "python" },
-        evidence: {
-          github: { repos: [
-            { full_name: "owner/python", primary_language: "Python", recruiterMetrics: { syncedCommitCount: 12, lastCommitAt: "2026-11-22T09:00:00Z" } },
-            { full_name: "owner/old", commit_count: 99 },
-            { full_name: "owner/missing", recruiterMetrics: { syncedCommitCount: null, lastCommitAt: null } },
-            { full_name: "owner/withheld", recruiterMetrics: {} },
-          ] },
-          practicalTask: {
-            attemptCount: 3, status: "Passed",
-            recruiterMetrics: { correctCount: 17, totalQuestions: 20, assessmentScorePercent: 85 },
+describe("recruiter competency detail panels", () => {
+  it("renders only disclosed commit and assessment values in the expanded panels", () => {
+    render(createElement(RecruiterCompetencyDetail, {
+      section: "evidence",
+      card: {
+        ...card,
+        payload: {
+          competency: { competencyId: "python" },
+          evidence: {
+            github: { repos: [
+              { full_name: "owner/python", primary_language: "Python", recruiterMetrics: { syncedCommitCount: 12, lastCommitAt: "2026-11-22T09:00:00Z" } },
+              { full_name: "owner/old", commit_count: 99 },
+              { full_name: "owner/missing", recruiterMetrics: { syncedCommitCount: null, lastCommitAt: null } },
+              { full_name: "owner/withheld", recruiterMetrics: {} },
+            ] },
+            practicalTask: {
+              attemptCount: 3, status: "Passed",
+              recruiterMetrics: { correctCount: 17, totalQuestions: 20, assessmentScorePercent: 85 },
+            },
           },
         },
       },
-    },
-  }));
-  const table = screen.getByRole("table", { name: "Shared GitHub repositories" });
-  expect(within(table).getByText("12")).toBeVisible();
-  expect(within(table).queryByText("99")).toBeNull();
-  expect(within(table).getAllByText("Not shared").length).toBeGreaterThan(0);
-  expect(within(table).getAllByText("Not included in this share")).toHaveLength(2);
-  expect(within(table).getAllByText("Unavailable").length).toBeGreaterThan(1);
-  expect(screen.queryByText("Passed")).toBeNull();
-  expect(screen.getByText("17 / 20")).toBeVisible();
-  expect(screen.getByText("85%")).toBeVisible();
-  expect(screen.getByText("3")).toBeVisible();
+    }));
+    const table = screen.getByRole("table", { name: "Shared GitHub repositories" });
+    expect(within(table).getByText("12")).toBeVisible();
+    expect(within(table).queryByText("99")).toBeNull();
+    expect(within(table).getAllByText("Not shared").length).toBeGreaterThan(0);
+    expect(within(table).getAllByText("Not included in this share")).toHaveLength(2);
+    expect(within(table).getAllByText("Unavailable").length).toBeGreaterThan(1);
+    expect(screen.queryByText("Passed")).toBeNull();
+    expect(screen.getByText("17 / 20")).toBeVisible();
+    expect(screen.getByText("85%")).toBeVisible();
+    expect(screen.getByText("3")).toBeVisible();
+  });
 });

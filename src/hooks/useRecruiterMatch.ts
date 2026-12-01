@@ -85,13 +85,20 @@ export function useRecruiterMatch() {
     const id = ++requestId.current;
     setStatus("loading");
     setError(null);
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timeoutMs = 45_000;
+    const timer = controller
+      ? window.setTimeout(() => controller.abort(), timeoutMs)
+      : null;
     try {
-      const { data: payload, error: invokeError } = await supabase.functions.invoke("recruiter-match", {
+      const invokePromise = supabase.functions.invoke("recruiter-match", {
         body: {
           question: cleaned,
           candidateIds: (opts?.candidateIds ?? []).slice(0, 20),
         },
+        ...(controller ? { signal: controller.signal } : {}),
       });
+      const { data: payload, error: invokeError } = await invokePromise;
       if (id !== requestId.current) return { stale: true, answer: null, message: null, code: null, status: null, upstreamMessage: null };
       if (invokeError) {
         const failure = await readInvokeError(invokeError);
@@ -121,21 +128,33 @@ export function useRecruiterMatch() {
       return { stale: false, answer: parsed, message: null, code: null, status: 200, upstreamMessage: null };
     } catch (err) {
       if (id !== requestId.current) return { stale: true, answer: null, message: null, code: null, status: null, upstreamMessage: null };
-      const message = err instanceof Error ? err.message : "SIJIL Match could not answer just now.";
-      const code = err && typeof err === "object" && "code" in err && typeof (err as { code?: unknown }).code === "string"
-        ? (err as { code: string }).code
-        : "UNKNOWN";
-      const httpStatus = err && typeof err === "object" && "status" in err && typeof (err as { status?: unknown }).status === "number"
-        ? (err as { status: number }).status
-        : null;
-      const upstreamMessage = err && typeof err === "object" && "upstreamMessage" in err && typeof (err as { upstreamMessage?: unknown }).upstreamMessage === "string"
-        ? (err as { upstreamMessage: string }).upstreamMessage
-        : null;
-      if (code === "UNKNOWN") console.info("recruiter-match failed", { code, status: httpStatus });
+      const aborted = (err instanceof DOMException && err.name === "AbortError")
+        || (err instanceof Error && /aborted|abort|timed out|timeout/i.test(err.message));
+      const message = aborted
+        ? "Live matching timed out."
+        : err instanceof Error ? err.message : "SIJIL Match could not answer just now.";
+      const code = aborted
+        ? "UPSTREAM"
+        : err && typeof err === "object" && "code" in err && typeof (err as { code?: unknown }).code === "string"
+          ? (err as { code: string }).code
+          : "UNKNOWN";
+      const httpStatus = aborted
+        ? 504
+        : err && typeof err === "object" && "status" in err && typeof (err as { status?: unknown }).status === "number"
+          ? (err as { status: number }).status
+          : null;
+      const upstreamMessage = aborted
+        ? `Client waited ${timeoutMs}ms`
+        : err && typeof err === "object" && "upstreamMessage" in err && typeof (err as { upstreamMessage?: unknown }).upstreamMessage === "string"
+          ? (err as { upstreamMessage: string }).upstreamMessage
+          : null;
+      if (code === "UNKNOWN" || aborted) console.info("recruiter-match failed", { code, status: httpStatus });
       setData(null);
       setStatus("error");
       setError(message);
       return { stale: false, answer: null, message, code, status: httpStatus, upstreamMessage };
+    } finally {
+      if (timer != null) window.clearTimeout(timer);
     }
   }, []);
 

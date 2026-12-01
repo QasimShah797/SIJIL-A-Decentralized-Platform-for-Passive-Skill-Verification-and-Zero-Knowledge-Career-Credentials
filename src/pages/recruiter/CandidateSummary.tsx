@@ -391,6 +391,7 @@ export default function CandidateSummary() {
         onOpenChange={setScheduleOpen}
         candidateId={candidate.id}
         candidateName={candidate.name}
+        onScheduled={() => navigate("/recruiter/interviews")}
       />
     </RecruiterWorkspaceShell>
   );

@@ -1,11 +1,21 @@
-import { ZKP_UI_ENABLED } from "@/lib/zkp-ui";
-import { ArrowRight, ShieldCheck, Wallet } from "lucide-react";
+import {
+  Bookmark,
+  ClipboardCheck,
+  FileText,
+  Github,
+  GraduationCap,
+  UsersRound,
+  Wallet,
+} from "lucide-react";
 
-import { StatusBadge } from "@/components/sijil/StatusBadge";
-import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { CandidateAvatar } from "@/components/recruiter/CandidateAvatar";
+import { displayRecruiterSkillName } from "@/components/recruiter/RecruiterSkillEvidence";
 import type { CandidateView } from "@/lib/db/candidates";
+import {
+  disclosedEvidenceSources,
+  type DisclosedEvidenceSourceId,
+} from "@/lib/recruiter-directory-evidence";
 import { getEvidenceStats } from "@/lib/recruiter-evidence";
 import { cn } from "@/lib/utils";
 
@@ -18,15 +28,21 @@ type RecruiterCandidateCardProps = {
   onOpenSummary: () => void;
   embedded?: boolean;
   className?: string;
+  layout?: "card" | "list";
+  shortlisted?: boolean;
+  onToggleShortlist?: () => void;
+  shortlistDisabled?: boolean;
+  compareSelected?: boolean;
+  onToggleCompare?: () => void;
+  compareDisabled?: boolean;
 };
 
-const chipTones = [
-  "border-info/20 bg-info-soft text-info",
-  "border-success/20 bg-success-soft text-success",
-  "border-violet/20 bg-violet-soft text-violet",
-  "border-warning/30 bg-warning-soft text-warning",
-  "border-primary/15 bg-secondary text-secondary-foreground",
-];
+const SOURCE_ICON: Record<DisclosedEvidenceSourceId, typeof Github> = {
+  github: Github,
+  moodle: GraduationCap,
+  practical: ClipboardCheck,
+  peer: UsersRound,
+};
 
 function campusName(value: string | null | undefined) {
   const name = value?.trim();
@@ -36,16 +52,18 @@ function campusName(value: string | null | undefined) {
 
 function skillChips(candidate: CandidateView): { visible: string[]; extra: number } {
   const names = [
+    ...(candidate.verifiedSkills ?? []),
     ...(candidate.searchableSkills ?? []),
     candidate.topSkill,
   ].filter((name): name is string => Boolean(name && name !== "—"));
   const seen = new Set<string>();
   const chips: string[] = [];
   for (const name of names) {
-    const key = name.toLowerCase();
-    if (seen.has(key) || name.length > 22) continue;
+    const display = displayRecruiterSkillName(name);
+    const key = display.toLowerCase();
+    if (seen.has(key) || display.length > 28) continue;
     seen.add(key);
-    chips.push(name);
+    chips.push(display);
   }
   return { visible: chips.slice(0, 4), extra: Math.max(0, chips.length - 4) };
 }
@@ -57,119 +75,173 @@ export function RecruiterCandidateCard({
   onOpenSummary,
   embedded = false,
   className,
+  layout = "card",
+  shortlisted = false,
+  onToggleShortlist,
+  shortlistDisabled = false,
+  compareSelected = false,
+  onToggleCompare,
+  compareDisabled = false,
 }: RecruiterCandidateCardProps) {
   const { visible, extra } = skillChips(candidate);
   const careerGoal = candidate.careerGoal?.trim();
   const campus = campusName(candidate.institution);
+  const headline = careerGoal || campus;
+  const evidenceStats = getEvidenceStats(candidate);
+  const credentialCount = evidenceStats.credentials || candidate.credentialCount || 0;
+  const evidenceDisclosed = evidenceStats.evidenceTotal > 0;
+  const evidenceSources = disclosedEvidenceSources(candidate);
+  const isList = layout === "list";
+  const highlighted = selected || compareSelected;
+  const compareControl = onToggleCompare || onSelectedChange;
+  const compareChecked = onToggleCompare ? compareSelected : selected;
+  const compareDisabledState = onToggleCompare
+    ? compareDisabled && !compareSelected
+    : false;
+
+  const handleCompareToggle = () => {
+    if (onToggleCompare) onToggleCompare();
+    else onSelectedChange?.();
+  };
 
   return (
     <article
       onClick={onOpenSummary}
       className={cn(
-        "group flex h-full w-full min-w-0 cursor-pointer flex-col overflow-hidden border p-5 transition duration-200",
+        "group cursor-pointer border bg-white transition duration-200 dark:bg-card",
+        "border-[#E2E8F0] dark:border-border",
         embedded
-          ? "rounded-xl border-[#e2e8f0] bg-white hover:border-[#c5d4eb] hover:bg-[#f8fafc]"
-          : "learner-stat-card hover:-translate-y-0.5 hover:border-[#c5d4eb]",
-        selected && "border-[#023E8A] bg-[#e8eef7]/40",
+          ? "rounded-2xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-[#0754B8]/35 hover:shadow-[0_8px_24px_rgba(7,61,130,0.08)]"
+          : "learner-stat-card rounded-2xl hover:border-[#0754B8]/25",
+        highlighted && "border-[#0754B8]/55 bg-[#F5F7FB] dark:bg-primary/10",
+        isList
+          ? "flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between"
+          : "flex h-full w-full min-w-0 flex-col p-4",
         className,
       )}
     >
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-3">
-          {onSelectedChange && (
-            <div onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
-              <Checkbox
-                checked={selected}
-                onCheckedChange={onSelectedChange}
-                aria-label="Select to compare"
-                className="h-5 w-5 rounded-md border-primary"
-              />
+      <div className={cn("flex min-w-0 items-start gap-3", isList && "flex-1")}>
+        {compareControl ? (
+          <div
+            className="pt-1"
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => event.stopPropagation()}
+          >
+            <Checkbox
+              checked={compareChecked}
+              disabled={compareDisabledState}
+              onCheckedChange={() => handleCompareToggle()}
+              aria-label={compareChecked ? "Remove from compare" : "Select to compare"}
+              className="h-4 w-4 rounded border-[#0754B8] data-[state=checked]:bg-[#0754B8]"
+            />
+          </div>
+        ) : null}
+
+        <CandidateAvatar
+          name={candidate.name}
+          avatarUrl={candidate.avatarUrl}
+          className="h-11 w-11 ring-1 ring-[#E2E8F0] dark:ring-border"
+        />
+
+        <div className="min-w-0 flex-1">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <h3 className="truncate text-[15px] font-semibold leading-snug tracking-tight text-[#0F172A] dark:text-foreground">
+                {candidate.name}
+              </h3>
+              {headline ? (
+                <p className="mt-0.5 line-clamp-1 text-xs leading-snug text-[#64748B] dark:text-muted-foreground">
+                  {headline}
+                </p>
+              ) : null}
             </div>
-          )}
-          <CandidateAvatar
-            name={candidate.name}
-            avatarUrl={candidate.avatarUrl}
-            className="h-14 w-14 ring-2 ring-primary/15"
-          />
-          <div className="min-w-0">
-            <h3 className="truncate text-base font-semibold text-foreground" title={candidate.name}>{candidate.name}</h3>
-            {campus ? (
-              <p className="truncate text-xs text-muted-foreground" title={campus}>
-                {campus}
-              </p>
+            {onToggleShortlist ? (
+              <button
+                type="button"
+                aria-label={shortlisted ? "Remove from shortlist" : "Add to shortlist"}
+                aria-pressed={shortlisted}
+                disabled={shortlistDisabled}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onToggleShortlist();
+                }}
+                className={cn(
+                  "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition",
+                  shortlisted
+                    ? "bg-[#0754B8]/10 text-[#0754B8]"
+                    : "text-[#64748B] hover:bg-[#F5F7FB] hover:text-[#0754B8] dark:hover:bg-muted",
+                  shortlistDisabled && "cursor-not-allowed opacity-50",
+                )}
+              >
+                <Bookmark className={cn("h-4 w-4", shortlisted && "fill-current")} />
+              </button>
             ) : null}
           </div>
+
+          {visible.length > 0 ? (
+            <div className="mt-2.5 flex flex-wrap gap-1.5">
+              {visible.map((chip) => (
+                <span
+                  key={chip}
+                  className="rounded-md border border-[#E2E8F0] bg-[#F5F7FB] px-2 py-0.5 text-[11px] font-medium text-[#0F172A]/80 dark:border-border dark:bg-muted/40 dark:text-foreground/80"
+                >
+                  {chip}
+                </span>
+              ))}
+              {extra > 0 ? (
+                <span className="rounded-md border border-[#E2E8F0] bg-[#F5F7FB] px-2 py-0.5 text-[11px] font-medium text-[#64748B] dark:border-border dark:bg-muted/40">
+                  +{extra}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+
+          <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#64748B] dark:text-muted-foreground">
+            <span className="inline-flex items-center gap-1">
+              <Wallet className="h-3.5 w-3.5 text-[#0754B8]" aria-hidden />
+              <span className="font-semibold text-[#0F172A] dark:text-foreground">{credentialCount}</span>
+              {" "}credential{credentialCount === 1 ? "" : "s"}
+            </span>
+            {evidenceDisclosed ? (
+              <span className="inline-flex items-center gap-1">
+                <FileText className="h-3.5 w-3.5 text-[#0754B8]/80" aria-hidden />
+                <span className="font-semibold text-[#0F172A] dark:text-foreground">{evidenceStats.evidenceTotal}</span>
+                {" "}evidence
+              </span>
+            ) : null}
+          </div>
+
+          {evidenceSources.length > 0 ? (
+            <div className="mt-2.5 flex flex-wrap items-center gap-1.5" aria-label="Disclosed evidence sources">
+              {evidenceSources.map((source) => {
+                const Icon = SOURCE_ICON[source.id];
+                return (
+                  <span
+                    key={source.id}
+                    title={source.label}
+                    className="inline-flex h-7 items-center gap-1 rounded-md border border-[#E2E8F0] bg-white px-1.5 text-[10px] font-medium text-[#64748B] dark:border-border dark:bg-card dark:text-muted-foreground"
+                  >
+                    <Icon className="h-3.5 w-3.5 text-[#073D82] dark:text-primary" aria-hidden />
+                    <span className="sr-only sm:not-sr-only sm:inline">{source.label === "Practical Assessment" ? "Practical" : source.label}</span>
+                  </span>
+                );
+              })}
+            </div>
+          ) : null}
         </div>
-        {candidate.attestation === "Approved" || (ZKP_UI_ENABLED && (candidate.confirmedPrivateResults ?? 0) > 0) ? (
-          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-success-soft px-2.5 py-1 text-[11px] font-semibold text-success">
-            <ShieldCheck className="h-3 w-3" />
-            {(ZKP_UI_ENABLED && (candidate.confirmedPrivateResults ?? 0) > 0) ? "ZKP shared" : candidate.attestation}
-          </span>
-        ) : (
-          <StatusBadge
-            variant="warning"
-            icon={<ShieldCheck className="h-3 w-3" />}
-          >
-            {candidate.attestation}
-          </StatusBadge>
-        )}
       </div>
 
-      {visible.length > 0 ? (
-        <div className="mt-4 flex flex-wrap gap-1.5">
-          {visible.map((chip, index) => (
-            <span
-              key={chip}
-              className={cn("rounded-full border px-2.5 py-0.5 text-[11px] font-medium", chipTones[index % chipTones.length])}
-            >
-              {chip}
-            </span>
-          ))}
-          {extra > 0 ? (
-            <span className="rounded-full border border-border/70 bg-muted px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground">
-              +{extra}
-            </span>
-          ) : null}
-        </div>
-      ) : null}
-
-      {careerGoal ? (
-        <p className="mt-4 line-clamp-2 text-sm leading-relaxed text-foreground/80">
-          {careerGoal}
-        </p>
-      ) : null}
-
-      <div className="mt-auto flex flex-col gap-3 border-t border-border/70 pt-4">
-        <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-          <div className="flex items-center gap-1.5">
-            <Wallet className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden />
-            <dt className="sr-only">Credentials</dt>
-            <dd className="whitespace-nowrap"><span className="font-semibold text-foreground">{getEvidenceStats(candidate).credentials || candidate.credentialCount}</span> credentials</dd>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-success" aria-hidden />
-            <dt className="sr-only">Evidence</dt>
-            <dd className="whitespace-nowrap"><span className="font-semibold text-foreground">{getEvidenceStats(candidate).evidenceTotal}</span> evidence</dd>
-          </div>
-          {(ZKP_UI_ENABLED && (candidate.confirmedPrivateResults ?? 0) > 0) ? (
-            <div className="flex items-center gap-1.5">
-              <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-success" aria-hidden />
-              <dt className="sr-only">Private ZKPs</dt>
-              <dd className="whitespace-nowrap">
-                <span className="font-semibold text-foreground">{candidate.confirmedPrivateResults}</span>
-                {" "}private ZKP{candidate.confirmedPrivateResults === 1 ? "" : "s"}
-              </dd>
-            </div>
-          ) : null}
-          {candidate.sharedAt ? (
-            <div className="w-full text-[11px] text-muted-foreground">
-              Shared {new Date(candidate.sharedAt).toLocaleDateString()}
-            </div>
-          ) : null}
-        </dl>
-        <Button size="sm" className="h-9 w-full shrink-0 rounded-xl focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2" onClick={(event) => { event.stopPropagation(); onOpenSummary(); }}>
-          Review <ArrowRight className="ml-1 h-3.5 w-3.5 transition-transform duration-200 group-hover:translate-x-0.5" />
-        </Button>
+      <div className={cn(isList ? "sm:shrink-0 sm:self-center" : "mt-auto pt-3")}>
+        <button
+          type="button"
+          className="inline-flex h-9 w-full items-center justify-center rounded-xl bg-[#0754B8] px-3 text-xs font-semibold text-white transition hover:bg-[#073D82] sm:w-auto sm:min-w-[7.5rem]"
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpenSummary();
+          }}
+        >
+          View Profile
+        </button>
       </div>
     </article>
   );

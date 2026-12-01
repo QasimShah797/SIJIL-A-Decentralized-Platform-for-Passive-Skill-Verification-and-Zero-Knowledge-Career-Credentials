@@ -6,7 +6,12 @@ import type { ScheduleInterviewInput, ScheduledInterviewView } from "@/lib/inter
 
 export type { ScheduleInterviewInput, ScheduledInterviewView };
 
-const INTERVIEW_REQUEST_MS = 30_000;
+const INTERVIEW_REQUEST_MS = 45_000;
+
+function isAbortError(err: unknown): boolean {
+  return (err instanceof DOMException && err.name === "AbortError")
+    || (err instanceof Error && (/aborted|AbortError|The user aborted/i.test(err.message) || err.name === "AbortError"));
+}
 
 async function interviewRequest<T>(path: string, body: unknown): Promise<T> {
   const controller = new AbortController();
@@ -18,7 +23,7 @@ async function interviewRequest<T>(path: string, body: unknown): Promise<T> {
       signal: controller.signal,
     });
   } catch (err) {
-    if (controller.signal.aborted) {
+    if (controller.signal.aborted || isAbortError(err)) {
       throw new Error("The request timed out. Refresh Interviews before trying again so a saved interview is not created twice.");
     }
     throw err;
@@ -27,10 +32,40 @@ async function interviewRequest<T>(path: string, body: unknown): Promise<T> {
   }
 }
 
+/** Prefer the closest scheduled match within ±2 minutes of the requested slot. */
+export function findMatchingScheduledInterview(
+  rows: ScheduledInterviewView[],
+  candidateId: string,
+  scheduledAtIso: string,
+): ScheduledInterviewView | null {
+  const target = Date.parse(scheduledAtIso);
+  if (!Number.isFinite(target)) return null;
+  const matches = rows
+    .filter((row) => row.candidateUserId === candidateId && row.status === "scheduled")
+    .map((row) => ({ row, delta: Math.abs(Date.parse(row.scheduledAt) - target) }))
+    .filter((item) => Number.isFinite(item.delta) && item.delta <= 120_000)
+    .sort((a, b) => a.delta - b.delta || Date.parse(b.row.createdAt) - Date.parse(a.row.createdAt));
+  return matches[0]?.row ?? null;
+}
+
 export async function scheduleInterviewApi(
   input: ScheduleInterviewInput,
 ): Promise<ScheduledInterviewView> {
-  return interviewRequest<ScheduledInterviewView>("/recruiter/interviews", input);
+  try {
+    return await interviewRequest<ScheduledInterviewView>("/recruiter/interviews", input);
+  } catch (err) {
+    const timedOut = err instanceof Error && /timed out/i.test(err.message);
+    if (!timedOut) throw err;
+    // Backend may have saved Meet + interview while SMTP was still running.
+    try {
+      const rows = await listInterviewsApi(input.candidateId);
+      const recovered = findMatchingScheduledInterview(rows, input.candidateId, input.scheduledAt);
+      if (recovered) return recovered;
+    } catch {
+      // Fall through to the original timeout error.
+    }
+    throw err;
+  }
 }
 
 export async function listMyInterviewsApi(): Promise<ScheduledInterviewView[]> {
@@ -55,5 +90,15 @@ export async function resendInterviewEmailApi(interviewId: string): Promise<Sche
   return interviewRequest<ScheduledInterviewView>(
     `/recruiter/interviews/${encodeURIComponent(interviewId)}/resend-email`,
     {},
+  );
+}
+
+export async function updateInterviewLocationApi(
+  interviewId: string,
+  locationOrLink: string,
+): Promise<ScheduledInterviewView> {
+  return apiRequest<ScheduledInterviewView>(
+    `/recruiter/interviews/${encodeURIComponent(interviewId)}/location`,
+    { method: "POST", body: JSON.stringify({ locationOrLink }) },
   );
 }

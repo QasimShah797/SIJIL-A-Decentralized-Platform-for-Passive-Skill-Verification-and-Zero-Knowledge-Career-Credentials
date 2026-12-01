@@ -39,9 +39,9 @@ export function consumeOAuthSignInIntent(): OAuthSignInIntent {
   return intent;
 }
 
-/** Prefer the current origin root so Supabase Site URL fallbacks still land on the app. */
+/** OAuth return URL on the current origin (tunnel or localhost). Must be allow-listed in Supabase Auth. */
 export function getAuthCallbackUrl(): string {
-  return `${window.location.origin}/`;
+  return `${window.location.origin}${AUTH_CALLBACK_PATH}`;
 }
 
 export function hasOAuthReturnInUrl(

@@ -31,6 +31,7 @@ import type { AuthCaller } from "./learner-access";
 import {
   finishInvitationDelivery,
   interviewSaveFailure,
+  queueInvitationDelivery,
   safeMailFailure,
 } from "./interview-delivery";
 import {
@@ -40,7 +41,12 @@ import {
 
 type InterviewRow = Record<string, unknown>;
 
-const scheduleInFlight = new Set<string>();
+/** Coalesce concurrent schedule attempts for the same recruiter/learner/slot. */
+const scheduleInFlight = new Map<string, Promise<ScheduledInterviewView>>();
+
+function scheduleFlightKey(recruiterId: string, candidateId: string, scheduledAtIso: string): string {
+  return `${recruiterId}:${candidateId}:${scheduledAtIso}`;
+}
 
 function rowToInterview(row: InterviewRow): ScheduledInterviewView {
   return {
@@ -175,6 +181,30 @@ async function resolveRecruiterProfile(recruiterId: string): Promise<{
 }
 
 export class InterviewService {
+  async findScheduledNear(
+    recruiterId: string,
+    candidateId: string,
+    scheduledAt: Date,
+    accessToken?: string,
+  ): Promise<ScheduledInterviewView | null> {
+    const db = interviewDb(accessToken);
+    const windowStart = new Date(scheduledAt.getTime() - 60_000).toISOString();
+    const windowEnd = new Date(scheduledAt.getTime() + 60_000).toISOString();
+    const { data, error } = await db
+      .from("scheduled_interviews")
+      .select("*")
+      .eq("recruiter_user_id", recruiterId)
+      .eq("candidate_user_id", candidateId)
+      .eq("status", INTERVIEW_STATUS.SCHEDULED)
+      .gte("scheduled_at", windowStart)
+      .lte("scheduled_at", windowEnd)
+      .order("created_at", { ascending: false })
+      .limit(1);
+    if (error) throw new AppError(error.message, 500);
+    const row = data?.[0];
+    return row ? rowToInterview(row as InterviewRow) : null;
+  }
+
   async schedule(
     recruiterId: string,
     input: ScheduleInterviewInput,
@@ -197,6 +227,35 @@ export class InterviewService {
       throw new AppError("Interview date and time must be in the future", 400);
     }
 
+    const flightKey = scheduleFlightKey(recruiterId, input.candidateId, scheduledAt.toISOString());
+    const existingNear = await this.findScheduledNear(recruiterId, input.candidateId, scheduledAt, accessToken);
+    if (existingNear) {
+      // Idempotent retry after client timeout / double submit — do not create another Meet or email.
+      return existingNear;
+    }
+    const inflight = scheduleInFlight.get(flightKey);
+    if (inflight) return inflight;
+
+    const work = this.createScheduledInterview(recruiterId, input, candidate, scheduledAt, accessToken);
+    scheduleInFlight.set(flightKey, work);
+    try {
+      return await work;
+    } finally {
+      scheduleInFlight.delete(flightKey);
+    }
+  }
+
+  private async createScheduledInterview(
+    recruiterId: string,
+    input: ScheduleInterviewInput,
+    candidate: { name: string },
+    scheduledAt: Date,
+    accessToken?: string,
+  ): Promise<ScheduledInterviewView> {
+    // Re-check after winning the in-flight race.
+    const raced = await this.findScheduledNear(recruiterId, input.candidateId, scheduledAt, accessToken);
+    if (raced) return raced;
+
     const [contact, recruiter] = await Promise.all([
       resolveCandidateContact(input.candidateId, candidate.name, accessToken),
       resolveRecruiterProfile(recruiterId),
@@ -204,28 +263,6 @@ export class InterviewService {
 
     const notes = input.notes?.trim() || null;
     const db = interviewDb(accessToken);
-    const flightKey = `${recruiterId}:${input.candidateId}:${scheduledAt.toISOString()}`;
-    if (scheduleInFlight.has(flightKey)) {
-      throw new AppError("An interview with this learner is already being scheduled at that time", 409);
-    }
-    scheduleInFlight.add(flightKey);
-    try {
-    const windowStart = new Date(scheduledAt.getTime() - 60_000).toISOString();
-    const windowEnd = new Date(scheduledAt.getTime() + 60_000).toISOString();
-    const { data: duplicate, error: duplicateError } = await db
-      .from("scheduled_interviews")
-      .select("id")
-      .eq("recruiter_user_id", recruiterId)
-      .eq("candidate_user_id", input.candidateId)
-      .eq("status", INTERVIEW_STATUS.SCHEDULED)
-      .gte("scheduled_at", windowStart)
-      .lte("scheduled_at", windowEnd)
-      .limit(1);
-    if (duplicateError) throw new AppError(duplicateError.message, 500);
-    if (duplicate && duplicate.length > 0) {
-      throw new AppError("An interview with this learner is already scheduled at that time", 409);
-    }
-
     const timeZone = storedInterviewTimeZone(input.timeZone);
     let locationOrLink = normalizeLocationOrLink(input.mode, input.locationOrLink ?? "");
     let googleCalendarEventId: string | null = null;
@@ -307,27 +344,35 @@ export class InterviewService {
           await deleteGoogleCalendarEventQuietly(googleCalendarEventId);
           throw interviewSaveFailure();
         }
-        const interviewFallback = rowToInterview(retry.data as InterviewRow);
-        const emailStatusFallback = await finishInvitationDelivery({
-          send: () => sendInterviewInvitationEmail(toEmailDetails(interviewFallback, recruiter.title)),
-          mark: (status) => markEmailStatus(interviewFallback.id, status, accessToken),
-        });
-        return { ...interviewFallback, emailStatus: emailStatusFallback };
+        return this.finalizeNewInterview(rowToInterview(retry.data as InterviewRow), recruiter.title, accessToken);
+      }
+      // Unique race: another request inserted first — return that row instead of failing.
+      const recovered = await this.findScheduledNear(recruiterId, input.candidateId, scheduledAt, accessToken);
+      if (recovered) {
+        if (googleCalendarEventId) await deleteGoogleCalendarEventQuietly(googleCalendarEventId);
+        return recovered;
       }
       if (googleCalendarEventId) await deleteGoogleCalendarEventQuietly(googleCalendarEventId);
       throw interviewSaveFailure();
     }
 
-    const interview = rowToInterview(data as InterviewRow);
-    // Meet URL is already persisted — only then send the invitation email.
-    const emailStatus = await finishInvitationDelivery({
-      send: () => sendInterviewInvitationEmail(toEmailDetails(interview, recruiter.title)),
-      mark: (status) => markEmailStatus(interview.id, status, accessToken),
-    });
-    return { ...interview, emailStatus };
-    } finally {
-      scheduleInFlight.delete(flightKey);
+    return this.finalizeNewInterview(rowToInterview(data as InterviewRow), recruiter.title, accessToken);
+  }
+
+  private finalizeNewInterview(
+    interview: ScheduledInterviewView,
+    recruiterTitle: string | null,
+    accessToken?: string,
+  ): ScheduledInterviewView {
+    // Meet URL is already persisted — send mail in the background so the HTTP response is not blocked by SMTP.
+    if (isSmtpConfigured()) {
+      queueInvitationDelivery({
+        send: () => sendInterviewInvitationEmail(toEmailDetails(interview, recruiterTitle)),
+        mark: (status) => markEmailStatus(interview.id, status, accessToken),
+        logContext: interview.id,
+      });
     }
+    return interview;
   }
 
   async listForLearner(learnerId: string, accessToken?: string): Promise<ScheduledInterviewView[]> {
@@ -410,6 +455,70 @@ export class InterviewService {
       mark: (status) => markEmailStatus(interview.id, status, accessToken),
     });
     return { ...interview, emailStatus };
+  }
+
+  async updateLocation(
+    recruiterId: string,
+    interviewId: string,
+    locationOrLinkRaw: string,
+    accessToken?: string,
+  ): Promise<ScheduledInterviewView> {
+    const db = interviewDb(accessToken);
+    const { data: existing, error: fetchError } = await db
+      .from("scheduled_interviews")
+      .select("*")
+      .eq("id", interviewId)
+      .eq("recruiter_user_id", recruiterId)
+      .maybeSingle();
+
+    if (fetchError) throw new AppError(fetchError.message, 500);
+    if (!existing) throw new AppError("Interview not found", 404);
+
+    const current = rowToInterview(existing as InterviewRow);
+    if (current.status === INTERVIEW_STATUS.CANCELLED) {
+      throw new AppError("Cancelled interviews cannot be updated", 409);
+    }
+
+    const locationOrLink = normalizeLocationOrLink(current.mode, locationOrLinkRaw);
+    if (!locationOrLink || locationOrLink.length < 3) {
+      throw new AppError("Location or meeting details are required", 400);
+    }
+    if (current.mode === INTERVIEW_MODE.VIDEO_CALL) {
+      if (!/^https?:\/\//i.test(locationOrLink)) {
+        throw new AppError("Enter a valid meeting URL starting with https://", 400);
+      }
+      try {
+        const url = new URL(locationOrLink);
+        const host = url.hostname.toLowerCase();
+        const path = url.pathname.toLowerCase();
+        if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host.endsWith(".localhost")) {
+          throw new AppError("Localhost URLs cannot be used as meeting links", 400);
+        }
+        if (
+          path.includes("/recruiter/candidate/")
+          || path.includes("/learner/interviews")
+          || path.includes("/recruiter/interviews")
+        ) {
+          throw new AppError("Candidate profile or portal URLs cannot be used as meeting links", 400);
+        }
+      } catch (err) {
+        if (err instanceof AppError) throw err;
+        throw new AppError("Enter a valid meeting URL", 400);
+      }
+    }
+
+    const { data, error } = await db
+      .from("scheduled_interviews")
+      .update({ location_or_link: locationOrLink })
+      .eq("id", interviewId)
+      .eq("recruiter_user_id", recruiterId)
+      .select("*")
+      .single();
+
+    if (error || !data) {
+      throw new AppError(error?.message ?? "Could not update meeting details", 500);
+    }
+    return rowToInterview(data as InterviewRow);
   }
 
   async resendEmail(

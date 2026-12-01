@@ -10,4 +10,5 @@ export {
   type CompetencyMatch,
   type CountFilter,
   type MatchQuery,
+  type PracticalScoreFilter,
 } from "../../supabase/functions/_shared/recruiter-skills.ts";

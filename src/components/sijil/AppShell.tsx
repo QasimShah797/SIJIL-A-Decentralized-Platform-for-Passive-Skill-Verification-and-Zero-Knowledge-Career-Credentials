@@ -3,7 +3,6 @@ import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { VerificationBell } from "@/components/zkp/VerificationBell";
 import { useState } from "react";
 import {
-  Briefcase,
   CalendarClock,
   CheckCircle2,
   LayoutDashboard,
@@ -41,18 +40,17 @@ type NavGroup = { label: string; items: NavItem[] };
 
 const recruiterNavGroups: NavGroup[] = [
   {
-    label: "Workspace",
+    label: "Overview",
     items: [
       { to: "/recruiter/dashboard", icon: LayoutDashboard, label: "Dashboard", mobileTab: true },
-      { to: "/recruiter/search", icon: Users, label: "Directory" },
-      { to: "/recruiter/jobs", icon: Briefcase, label: "Jobs", mobileTab: true },
-      { to: "/recruiter/interviews", icon: CalendarClock, label: "Interviews", mobileTab: true },
     ],
   },
   {
-    label: "Review",
+    label: "Talent",
     items: [
-      { to: "/recruiter/compare", icon: BadgeCheck, label: "Compare", mobileTab: true },
+      { to: "/recruiter/search", icon: Users, label: "Directory" },
+      { to: "/recruiter/interviews", icon: CalendarClock, label: "Interviews", mobileTab: true },
+      { to: "/recruiter/compare", icon: BadgeCheck, label: "Compare Candidates", mobileTab: true },
     ],
   },
 ];

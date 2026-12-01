@@ -52,41 +52,41 @@ const verifiedReview = {
   reviewed_at: "2026-11-21T13:00:00Z",
 };
 
-beforeEach(() => {
-  mcqRows = [];
-  legacyRows = [];
-  peerRows = [];
-  vi.mocked(supabase.from).mockImplementation((table) => {
-    let rows = table === "mcq_task_attempts" ? mcqRows : table === "practical_attempts" ? legacyRows : table === "peer_reviews" ? peerRows : [];
-    const query = {
-      select: () => query,
-      eq: (column: string, value: unknown) => {
-        rows = rows.filter((row) => row[column] === value);
-        return query;
-      },
-      in: (column: string, values: unknown[]) => {
-        rows = rows.filter((row) => values.includes(row[column]));
-        return query;
-      },
-      is: (column: string, value: unknown) => {
-        rows = rows.filter((row) => row[column] === value);
-        return query;
-      },
-      order: () => query,
-      limit: (count: number) => {
-        rows = rows.slice(0, count);
-        return query;
-      },
-      maybeSingle: async () => ({ data: rows[0] ?? null, error: null }),
-      then: (resolve: (result: { data: FixtureRow[]; error: null }) => unknown) => resolve({ data: rows, error: null }),
-    };
-    return query as unknown as ReturnType<typeof supabase.from>;
-  });
-});
-
 const loadProgress = () => buildValidationSummary("learner-1", skill, { includeAssessmentProgress: true });
 
 describe("learner assessment progress", () => {
+  beforeEach(() => {
+    mcqRows = [];
+    legacyRows = [];
+    peerRows = [];
+    vi.mocked(supabase.from).mockImplementation((table) => {
+      let rows = table === "mcq_task_attempts" ? mcqRows : table === "practical_attempts" ? legacyRows : table === "peer_reviews" ? peerRows : [];
+      const query = {
+        select: () => query,
+        eq: (column: string, value: unknown) => {
+          rows = rows.filter((row) => row[column] === value);
+          return query;
+        },
+        in: (column: string, values: unknown[]) => {
+          rows = rows.filter((row) => values.includes(row[column]));
+          return query;
+        },
+        is: (column: string, value: unknown) => {
+          rows = rows.filter((row) => row[column] === value);
+          return query;
+        },
+        order: () => query,
+        limit: (count: number) => {
+          rows = rows.slice(0, count);
+          return query;
+        },
+        maybeSingle: async () => ({ data: rows[0] ?? null, error: null }),
+        then: (resolve: (result: { data: FixtureRow[]; error: null }) => unknown) => resolve({ data: rows, error: null }),
+      };
+      return query as unknown as ReturnType<typeof supabase.from>;
+    });
+  });
+
   it("counts the completed 10% attempt even when a retake is in progress", async () => {
     mcqRows = [{ ...completedAttempt, id: "retake", status: "in_progress" }, completedAttempt];
     const summary = await loadProgress();
@@ -157,35 +157,35 @@ describe("learner assessment progress", () => {
     legacyRows = [{ user_id: "learner-1", skill_id: skill.id, status: "expired_no_submission", passed: true }];
     expect(await loadProgress()).toMatchObject({ assessmentCompleted: false, assessmentScore: null });
   });
-});
 
-it("keeps the score, attempt history, result and retake actions on the task card", () => {
-  const onView = vi.fn();
-  const onRetake = vi.fn();
-  render(
-    <PracticalTaskCard
-      skill={skill}
-      index={0}
-      taskState="COMPLETED"
-      display={{ percentage: 10, passed: false, label: null }}
-      history={[completedAttempt]}
-      locked={false}
-      lastDays={null}
-      onStart={vi.fn()}
-      onResume={vi.fn()}
-      onView={onView}
-      onRetake={onRetake}
-    />,
-  );
+  it("keeps the score, attempt history, result and retake actions on the task card", () => {
+    const onView = vi.fn();
+    const onRetake = vi.fn();
+    render(
+      <PracticalTaskCard
+        skill={skill}
+        index={0}
+        taskState="COMPLETED"
+        display={{ percentage: 10, passed: false, label: null }}
+        history={[completedAttempt]}
+        locked={false}
+        lastDays={null}
+        onStart={vi.fn()}
+        onResume={vi.fn()}
+        onView={onView}
+        onRetake={onRetake}
+      />,
+    );
 
-  expect(screen.getByRole("heading", { name: "TypeScript Practical Task" })).toBeInTheDocument();
-  expect(screen.getAllByText("10%")).toHaveLength(2);
-  expect(screen.getByText("Attempt 1")).toBeInTheDocument();
-  const history = screen.getByRole("button", { name: "Attempt history (1)" });
-  fireEvent.click(history);
-  expect(history).toHaveAttribute("aria-expanded", "false");
-  fireEvent.click(screen.getByRole("button", { name: "View Result" }));
-  fireEvent.click(screen.getByRole("button", { name: "Retake Task" }));
-  expect(onView).toHaveBeenCalledOnce();
-  expect(onRetake).toHaveBeenCalledOnce();
+    expect(screen.getByRole("heading", { name: "TypeScript Practical Task" })).toBeInTheDocument();
+    expect(screen.getAllByText("10%")).toHaveLength(2);
+    expect(screen.getByText("Attempt 1")).toBeInTheDocument();
+    const history = screen.getByRole("button", { name: "Attempt history (1)" });
+    fireEvent.click(history);
+    expect(history).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(screen.getByRole("button", { name: "View Result" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retake Task" }));
+    expect(onView).toHaveBeenCalledOnce();
+    expect(onRetake).toHaveBeenCalledOnce();
+  });
 });
