@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.95.0";
-import { readMoodleAssignmentGrade } from "../_shared/moodle-assignment-grade.ts";
+import { isMoodleGradeRestricted, readMoodleAssignmentGrade } from "../_shared/moodle-assignment-grade.ts";
+import {
+  isAccessControlError,
+  MOODLE_GRADE_REPORT_OPTIONAL_WARNING,
+} from "./moodle-sync-core.ts";
 
 const site = "https://sijil-lms.duckdns.org";
 const email = "learner@example.test";
@@ -11,18 +15,44 @@ const retainedGrade = { assignment: 2, userid: 7, grade: "95.00000", timemodifie
 Deno.test("grade parser accepts Moodle numbers, fractions and zero and rejects invalid or restricted marks", () => {
   for (const grade of [95, "95.00000", "95.00", "95.00 / 100.00"]) {
     assert.deepEqual(readMoodleAssignmentGrade({ grade, max: 100 }), { grade: 95, gradeMax: 100 });
+    // Real Moodle mod_assign_get_submission_status returns feedback.grade as a scalar string/number.
+    assert.deepEqual(readMoodleAssignmentGrade(grade), {
+      grade: 95,
+      gradeMax: typeof grade === "string" && grade.includes("/") ? 100 : null,
+    });
   }
   for (const grade of [0, "0"]) {
     assert.equal(readMoodleAssignmentGrade({ grade }).grade, 0);
+    assert.equal(readMoodleAssignmentGrade(grade).grade, 0);
   }
   for (const grade of [null, "", " ", "invalid", -1, "-1", NaN, Infinity, false]) {
     assert.equal(readMoodleAssignmentGrade({ grade }).grade, null);
+    assert.equal(readMoodleAssignmentGrade(grade).grade, null);
   }
   assert.deepEqual(readMoodleAssignmentGrade({ gradefordisplay: "<span>95.00&nbsp;/&nbsp;100.00</span>" }),
     { grade: 95, gradeMax: 100 });
+  assert.deepEqual(readMoodleAssignmentGrade({
+    grade: "95.00000",
+    gradefordisplay: "<div class=\"grade\">95.00 / 100.00</div>",
+  }), { grade: 95, gradeMax: 100 });
   for (const restriction of [{ gradeishidden: 1 }, { grade_released: false }, { workflowstate: "readyforrelease" }]) {
     assert.equal(readMoodleAssignmentGrade({ ...retainedGrade, ...restriction }).grade, null);
   }
+  assert.equal(isMoodleGradeRestricted("95.00000"), false);
+  assert.equal(isMoodleGradeRestricted(95), false);
+});
+
+Deno.test("Moodle 'Cannot view grades' and nopermission are treated as access-control errors", () => {
+  assert.equal(isAccessControlError("Cannot view grades.", "nopermission"), true);
+  assert.equal(
+    isAccessControlError(
+      "Sorry, but you do not currently have permissions to do that (View grades).",
+      "nopermission",
+    ),
+    true,
+  );
+  assert.equal(isAccessControlError("Access control exception", "accessexception"), true);
+  assert.equal(isAccessControlError("simulated Moodle failure", "temporarilyunavailable"), false);
 });
 
 type Row = Record<string, unknown>;
@@ -31,12 +61,14 @@ Deno.test("Moodle sync updates the retained ATM grade in place, keeps links, and
   Deno.env.set("MOODLE_BASE_URL", site);
   Deno.env.set("MOODLE_TOKEN", "offline-test-token");
 
-  let submissionGrade: Row | null = retainedGrade;
+  let submissionGrade: Row | string | number | null = retainedGrade;
   let directGrade: Row | null = null;
   let reportItem: Row | null = null;
   let failTable: string | null = null;
   let denyGradeAccess = false;
+  let denyGradeReportOnly = false;
   let failMoodle = false;
+  let cannotViewGrades = false;
   const writes: string[] = [];
   const tables: Record<string, Row[]> = {
     moodle_assignments: [{ id: "assignment-original", user_id: userId, moodle_assignment_id: 2,
@@ -65,6 +97,16 @@ Deno.test("Moodle sync updates the retained ATM grade in place, keeps links, and
       if (failMoodle && method === "gradereport_user_get_grade_items") {
         return json({ exception: "test", errorcode: "temporarilyunavailable", message: "simulated Moodle failure" }, 503);
       }
+      if (cannotViewGrades && method === "gradereport_user_get_grade_items") {
+        return json({
+          exception: "required_capability_exception",
+          errorcode: "nopermission",
+          message: "Cannot view grades.",
+        });
+      }
+      if (denyGradeReportOnly && method === "gradereport_user_get_grade_items") {
+        return json({ exception: "test", errorcode: "accessexception", message: "Access denied" });
+      }
       if (denyGradeAccess && ["gradereport_user_get_grade_items", "mod_assign_get_grades"].includes(method ?? "")) {
         return json({ exception: "test", errorcode: "accessexception", message: "Access denied" });
       }
@@ -87,7 +129,20 @@ Deno.test("Moodle sync updates the retained ATM grade in place, keeps links, and
         case "mod_assign_get_submission_status":
           assert.equal(params.get("userid"), "7");
           assert.equal(params.get("assignid"), "2");
-          return json({ lastattempt: {}, feedback: submissionGrade ? { grade: submissionGrade } : {} });
+          // Mirror production Moodle: feedback.grade is usually a string; keep object
+          // support for nested grade rows used by older fixtures.
+          if (!submissionGrade) return json({ lastattempt: {}, feedback: {} });
+          if (typeof submissionGrade === "string" || typeof submissionGrade === "number") {
+            return json({
+              lastattempt: { status: "submitted", gradingstatus: "graded" },
+              feedback: {
+                grade: submissionGrade,
+                gradefordisplay: `${Number(submissionGrade)} / 100`,
+                gradeddate: 1795532570,
+              },
+            });
+          }
+          return json({ lastattempt: {}, feedback: { grade: submissionGrade } });
         case "mod_assign_get_grades":
           return json({ assignments: [{ assignmentid: 2, grades: directGrade ? [{ userid: 7, ...directGrade }] : [] }] });
         default: throw new Error(`Unexpected Moodle method: ${params.get("wsfunction")}`);
@@ -155,9 +210,16 @@ Deno.test("Moodle sync updates the retained ATM grade in place, keeps links, and
     assert.equal(tables.evidence_records[0].mapped_skill_id, "original-skill");
     assert.equal((tables.evidence_records[0].metadata as Row).history_marker, "keep");
 
+    // Production Moodle shape: scalar feedback.grade string + gradefordisplay.
+    submissionGrade = "85.50000";
+    await run();
+    assert.equal(assignment().grade, 85.5);
+    assert.equal(assignment().grade_formatted, "85.5 / 100");
+
     submissionGrade = null;
     directGrade = { grade: "0" };
     await run();
+    assert.equal(assignment().grade, 0);
     assert.equal(assignment().grade_formatted, "0 / 100");
     directGrade = null;
     reportItem = { gradeformatted: "95.00 / 100.00" };
@@ -177,19 +239,47 @@ Deno.test("Moodle sync updates the retained ATM grade in place, keeps links, and
     await run();
     assert.equal(assignment().grade, null);
     assert.notEqual(assignment().submission_status, "Grade not released");
+
+    // Optional gradebook denial must not wipe released assignment grades.
+    submissionGrade = "95.00000";
+    denyGradeReportOnly = true;
+    const deniedReport = await run();
+    assert.equal(deniedReport.success, true);
+    assert.equal(assignment().grade, 95);
+    assert.equal(assignment().submission_status, "Graded");
+    assert.ok(deniedReport.warnings?.includes(MOODLE_GRADE_REPORT_OPTIONAL_WARNING));
+    denyGradeReportOnly = false;
+
+    // Production Moodle phrasing that previously aborted the entire sync.
+    cannotViewGrades = true;
+    const cannotView = await run();
+    assert.equal(cannotView.success, true);
+    assert.equal(assignment().grade, 95);
+    assert.equal(assignment().grade_formatted, "95 / 100");
+    assert.notEqual(assignment().submission_status, "Grade access denied");
+    assert.ok(cannotView.warnings?.includes(MOODLE_GRADE_REPORT_OPTIONAL_WARNING));
+    cannotViewGrades = false;
+
+    // Assignment grade APIs denied and no submission grade → access denied status.
+    submissionGrade = null;
     denyGradeAccess = true;
     await run();
     assert.equal(assignment().submission_status, "Grade access denied");
     assert.equal(assignment().grade, null);
     denyGradeAccess = false;
 
-    const lastSuccess = tables.lms_connections[0].last_synced_at;
-    const previousWrites = writes.length;
+    // Grade report outage is optional: sync still commits and keeps assign grades.
+    submissionGrade = "88.00000";
+    const beforeOptionalFail = tables.lms_connections[0].last_synced_at;
     failMoodle = true;
-    await assert.rejects(run, /simulated Moodle failure/);
-    assert.equal(writes.length, previousWrites);
-    assert.equal(tables.lms_connections[0].last_synced_at, lastSuccess);
+    const partial = await run();
+    assert.equal(partial.success, true);
+    assert.equal(assignment().grade, 88);
+    assert.notEqual(tables.lms_connections[0].last_synced_at, beforeOptionalFail);
+    assert.ok(partial.warnings?.includes(MOODLE_GRADE_REPORT_OPTIONAL_WARNING));
     failMoodle = false;
+
+    const lastSuccess = tables.lms_connections[0].last_synced_at;
     failTable = "imported_lms_evidence";
     await assert.rejects(run, /simulated database failure/);
     assert.equal(tables.lms_connections[0].last_synced_at, lastSuccess);

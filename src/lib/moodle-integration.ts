@@ -728,19 +728,28 @@ function parseNumericGrade(value: unknown): string | null {
 }
 
 function applyMoodleGradeObject(
-  source: Record<string, unknown> | null | undefined,
+  source: unknown,
   current: { grade: string | null; gradeMax: string | null; gradeFormatted: string | null },
 ) {
-  if (!source) return;
+  if (source == null) return;
   const { grade, gradeMax } = readMoodleAssignmentGrade(source);
-  if (!current.grade) {
-    const formatted = String(source.gradeformatted ?? source.gradeFormatted ?? source.formatted ?? source.strgrade ?? "").trim();
-    if (grade !== null) current.grade = String(grade);
+  if (!current.grade && grade !== null) current.grade = String(grade);
+  if (!current.gradeMax && gradeMax !== null) current.gradeMax = String(gradeMax);
+
+  if (source && typeof source === "object" && !Array.isArray(source)) {
+    const record = source as Record<string, unknown>;
+    const formatted = String(
+      record.gradefordisplay
+        ?? record.gradeformatted
+        ?? record.gradeFormatted
+        ?? record.formatted
+        ?? record.strgrade
+        ?? "",
+    ).replace(/<[^>]*>/g, "").replace(/&nbsp;|&#160;/gi, " ").trim();
     if (isMissingGradeDisplay(current.gradeFormatted) && formatted && !isMissingGradeDisplay(formatted)) {
       current.gradeFormatted = formatted;
     }
   }
-  if (!current.gradeMax && gradeMax !== null) current.gradeMax = String(gradeMax);
 }
 
 function hydrateAssignmentGrade(row: Record<string, unknown>): {
@@ -755,7 +764,7 @@ function hydrateAssignmentGrade(row: Record<string, unknown>): {
     gradeFormatted: typeof row.grade_formatted === "string" ? row.grade_formatted : null,
   };
 
-  if (!current.grade && current.gradeFormatted && !isMissingGradeDisplay(current.gradeFormatted)) {
+  if (current.grade == null && current.gradeFormatted && !isMissingGradeDisplay(current.gradeFormatted)) {
     const match = current.gradeFormatted.match(/^([\d.]+)\s*(?:\/\s*([\d.]+))?/);
     if (match) {
       current.grade = match[1];
@@ -768,11 +777,18 @@ function hydrateAssignmentGrade(row: Record<string, unknown>): {
   const submissionStatus = raw?.submissionStatus as Record<string, unknown> | undefined;
   const feedback = submissionStatus?.feedback as Record<string, unknown> | undefined;
   const statusAttempt = submissionStatus?.lastattempt as Record<string, unknown> | undefined;
-  const sources = [
-    raw?.gradeReport, raw?.grade, lastAttempt?.grade, feedback?.grade, statusAttempt?.grade,
-  ] as (Record<string, unknown> | undefined)[];
+  // Include whole feedback object: Moodle stores grade as a string on feedback.grade
+  // and the fraction in feedback.gradefordisplay.
+  const sources: unknown[] = [
+    raw?.gradeReport,
+    raw?.grade,
+    feedback,
+    feedback?.grade,
+    lastAttempt?.grade,
+    statusAttempt?.grade,
+  ];
   const restriction = gradeStatusMessage(String(row.submission_status ?? ""))
-    ?? ([...sources, raw, lastAttempt, statusAttempt, submissionStatus].some(isMoodleGradeRestricted)
+    ?? ([...sources, raw, lastAttempt, statusAttempt, submissionStatus, feedback].some(isMoodleGradeRestricted)
       ? "Grade not released" : null);
   if (restriction) {
     return { grade: null, gradeMax: current.gradeMax, gradeFormatted: null, restriction };
@@ -781,9 +797,10 @@ function hydrateAssignmentGrade(row: Record<string, unknown>): {
 
   let { grade, gradeMax, gradeFormatted } = current;
 
-  if (grade && gradeMax) {
+  // Keep grade 0 visible — treat only null/empty as missing.
+  if (grade != null && grade !== "" && gradeMax) {
     gradeFormatted = `${grade} / ${gradeMax}`;
-  } else if (grade) {
+  } else if (grade != null && grade !== "") {
     gradeFormatted = grade;
   }
 
@@ -929,11 +946,18 @@ async function buildCourseActivitiesFromRows(
   });
 }
 
-/** Hide grade-report notes when assignment APIs already supplied grades and feedback. */
+/** Hide optional grade-report enrichment notes when assignment APIs already supply grades. */
 export function userFacingMoodleWarnings(warnings: string[]): string[] {
   return warnings.filter((warning) => {
     const text = warning.toLowerCase();
     if (text.includes("loaded via") && text.includes("assignment")) return false;
+    if (
+      text.includes("grade report enrichment unavailable")
+      || text.includes("gradereport_user_get_grade_items")
+    ) {
+      // Assignment grades come from mod_assign_*; gradebook is optional enrichment.
+      return false;
+    }
     if (!text.includes("grade report")) return true;
     return !(
       text.includes("enrichment") ||

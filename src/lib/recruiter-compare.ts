@@ -624,7 +624,15 @@ function growthCells(
   const ordered = [...skillVersions].sort((a, b) => a.versionNumber - b.versionNumber || Date.parse(a.createdAt) - Date.parse(b.createdAt));
   const first = ordered[0];
   const latest = ordered[ordered.length - 1];
-  const confirmedAnchors = ordered.filter((version) => version.anchorStatus === "confirmed");
+  const confirmedAnchors = ordered.filter((version) => version.anchorStatus === "confirmed").length;
+  const failedAnchors = ordered.filter((version) => version.anchorStatus === "failed").length;
+  const pendingAnchors = ordered.filter((version) =>
+    version.anchorStatus === "not_requested" || version.anchorStatus === "unavailable"
+  ).length;
+  const sourceBits = ordered
+    .map((version) => version.evidenceSource)
+    .filter((source): source is NonNullable<SharedCompetencyVersion["evidenceSource"]> => Boolean(source));
+  const uniqueSources = [...new Set(sourceBits)];
 
   // Comparable scores only from disclosed practical history when present on the focused card.
   const sparkline: number[] = [];
@@ -652,24 +660,46 @@ function growthCells(
       ? value(`${sparkline[0]}%`, { comparableKey: `growth-single:${sparkline[0]}` })
       : notDisclosed();
 
+  const firstSource = first.evidenceSource ? ` · ${first.evidenceSource}` : "";
+  const latestSource = latest.evidenceSource ? ` · ${latest.evidenceSource}` : "";
+  const historyDetail = uniqueSources.length
+    ? uniqueSources.join(", ")
+    : undefined;
+
+  let anchorsCell: CompareCell;
+  if (confirmedAnchors > 0 && failedAnchors === 0 && pendingAnchors === 0) {
+    anchorsCell = value(`${confirmedAnchors} confirmed`, {
+      comparableKey: `anchors:confirmed:${confirmedAnchors}`,
+    });
+  } else if (confirmedAnchors + failedAnchors + pendingAnchors > 0) {
+    const parts = [
+      confirmedAnchors ? `${confirmedAnchors} confirmed` : null,
+      pendingAnchors ? `${pendingAnchors} pending` : null,
+      failedAnchors ? `${failedAnchors} failed` : null,
+    ].filter(Boolean);
+    anchorsCell = value(parts.join(" · "), {
+      detail: "Anchor status comes from ledger verification, not issuance alone.",
+      comparableKey: `anchors:mixed:${confirmedAnchors}-${pendingAnchors}-${failedAnchors}`,
+    });
+  } else {
+    anchorsCell = notDisclosed();
+  }
+
   return {
     first: value(`v${first.versionNumber}`, {
-      detail: formatDate(first.createdAt) ?? first.createdAt,
+      detail: `${formatDate(first.createdAt) ?? first.createdAt}${firstSource}`,
       comparableKey: `first-v:${first.versionNumber}`,
     }),
     latest: value(`v${latest.versionNumber}`, {
-      detail: formatDate(latest.createdAt) ?? latest.createdAt,
+      detail: `${formatDate(latest.createdAt) ?? latest.createdAt}${latestSource}`,
       comparableKey: `latest-v:${latest.versionNumber}`,
     }),
     scoreChange,
     evidence: value(`${ordered.length} version${ordered.length === 1 ? "" : "s"}`, {
+      detail: historyDetail,
       comparableKey: `versions:${ordered.length}`,
     }),
-    anchors: confirmedAnchors.length
-      ? value(`${confirmedAnchors.length}`, {
-        comparableKey: `anchors:${confirmedAnchors.length}`,
-      })
-      : notDisclosed(),
+    anchors: anchorsCell,
     sparkline: sparkline.length >= 2 ? sparkline : null,
   };
 }

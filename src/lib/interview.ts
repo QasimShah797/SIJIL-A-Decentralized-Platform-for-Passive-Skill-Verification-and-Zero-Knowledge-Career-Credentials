@@ -6,7 +6,17 @@ export const INTERVIEW_MODE = {
 
 export type InterviewMode = (typeof INTERVIEW_MODE)[keyof typeof INTERVIEW_MODE];
 
-export type InterviewStatus = "scheduled" | "cancelled";
+export type InterviewStatus = "scheduled" | "cancelled" | "completed";
+
+/** UI-facing lifecycle derived from stored status + schedule window. */
+export type InterviewDisplayStatus =
+  | "scheduled"
+  | "in_progress"
+  | "past"
+  | "completed"
+  | "cancelled";
+
+export type InterviewListPhase = "upcoming" | "past" | "cancelled";
 
 export const INTERVIEW_MODE_LABELS: Record<InterviewMode, string> = {
   in_person: "In person",
@@ -115,6 +125,108 @@ export function formatInterviewDuration(minutes: number): string {
     return hours === 1 ? "1 hour" : `${hours} hours`;
   }
   return `${minutes} min`;
+}
+
+export function interviewWindowEndMs(scheduledAt: string, durationMinutes: number): number | null {
+  const start = new Date(scheduledAt).getTime();
+  if (Number.isNaN(start)) return null;
+  const minutes = Number(durationMinutes);
+  const durationMs = Number.isFinite(minutes) && minutes > 0 ? minutes * 60_000 : 0;
+  return start + durationMs;
+}
+
+/**
+ * Resolve badge/list status from the stored record and the schedule window.
+ * Explicit cancelled/completed statuses win; otherwise compare now to start/end instants
+ * (ISO `scheduledAt` is timezone-safe as an absolute UTC moment).
+ */
+export function resolveInterviewDisplayStatus(
+  interview: Pick<ScheduledInterviewView, "status" | "scheduledAt" | "durationMinutes">,
+  now: Date | number = Date.now(),
+): InterviewDisplayStatus {
+  const stored = String(interview.status ?? "").trim().toLowerCase();
+  if (stored === "cancelled" || stored === "canceled") return "cancelled";
+  if (stored === "completed" || stored === "complete") return "completed";
+
+  const start = new Date(interview.scheduledAt).getTime();
+  if (Number.isNaN(start)) return "scheduled";
+  const end = interviewWindowEndMs(interview.scheduledAt, interview.durationMinutes) ?? start;
+  const t = typeof now === "number" ? now : now.getTime();
+
+  if (t < start) return "scheduled";
+  if (t < end) return "in_progress";
+  return "past";
+}
+
+export function interviewListPhase(status: InterviewDisplayStatus): InterviewListPhase {
+  if (status === "cancelled") return "cancelled";
+  if (status === "past" || status === "completed") return "past";
+  return "upcoming";
+}
+
+export function interviewDisplayStatusLabel(status: InterviewDisplayStatus): string {
+  switch (status) {
+    case "in_progress":
+      return "In Progress";
+    case "past":
+      return "Past";
+    case "completed":
+      return "Completed";
+    case "cancelled":
+      return "Cancelled";
+    default:
+      return "Scheduled";
+  }
+}
+
+/** StatusBadge variants for learner (and other shared badge) views. */
+export function interviewDisplayStatusBadgeVariant(
+  status: InterviewDisplayStatus,
+): "verified" | "pending" | "neutral" | "destructive" | "info" {
+  switch (status) {
+    case "scheduled":
+      return "verified";
+    case "in_progress":
+      return "pending";
+    case "completed":
+      return "info";
+    case "cancelled":
+      return "destructive";
+    default:
+      return "neutral";
+  }
+}
+
+/** Recruiter StatusChip tone mapping. */
+export function interviewDisplayStatusChipTone(
+  status: InterviewDisplayStatus,
+): "neutral" | "success" | "warning" | "danger" | "info" {
+  switch (status) {
+    case "scheduled":
+      return "info";
+    case "in_progress":
+      return "success";
+    case "completed":
+      return "info";
+    case "cancelled":
+      return "danger";
+    default:
+      return "neutral";
+  }
+}
+
+/** How to present a meeting URL for this display status. */
+export function interviewMeetingLinkPresentation(
+  status: InterviewDisplayStatus,
+): "join" | "archive" | "hide" {
+  if (status === "cancelled") return "hide";
+  if (status === "past" || status === "completed") return "archive";
+  return "join";
+}
+
+export function isUpcomingInterview(row: Pick<ScheduledInterviewView, "status" | "scheduledAt" | "durationMinutes">): boolean {
+  const status = resolveInterviewDisplayStatus(row);
+  return status === "scheduled" || status === "in_progress";
 }
 
 /** Interpret a datetime-local value as wall-clock time in an IANA timezone. */

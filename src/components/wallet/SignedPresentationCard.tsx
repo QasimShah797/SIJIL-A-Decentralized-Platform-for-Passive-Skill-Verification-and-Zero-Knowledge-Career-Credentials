@@ -17,6 +17,7 @@ import {
 import type { WalletCompetencyRecordView } from "@/lib/db/wallet-competency-records";
 import { walletShareRequest } from "@/lib/sharing/guide";
 import { apiRequest } from "@/services/api/client";
+import { displayCredentialIssuer } from "@/lib/display-credential-issuer";
 import { GuidedShareFlow } from "./GuidedShareFlow";
 
 function statusLabel(credential: CredentialView): string {
@@ -87,7 +88,10 @@ export function SignedPresentationCard({ onBack }: { onBack: () => void }) {
       id: credential.id,
       competencyId: record?.competencyId,
       title,
-      issuer: credential.issuer || "SIJIL",
+      issuer: displayCredentialIssuer({
+        issuerName: credential.issuer,
+        issuerDid: credential.issuerDid,
+      }),
       status: statusLabel(credential),
       issuedAt: credential.validFrom,
       anchorStatus: credential.ledgerAnchorStatus ?? credential.anchorStatus,
@@ -114,6 +118,7 @@ export function SignedPresentationCard({ onBack }: { onBack: () => void }) {
       shareAudience?: "all-recruiters";
       consentToAllRecruiters?: boolean;
       evidenceModesByCredential: Record<string, import("@/services/api/wallet.api").ShareEvidenceModes>;
+      peerReviewShareOptions?: import("./ShareDisclosureScreens").PeerReviewShareOptions;
     },
   ) => {
     const rows = await getWalletCompetenciesApi();
@@ -147,6 +152,7 @@ export function SignedPresentationCard({ onBack }: { onBack: () => void }) {
         shareAudience: extra.shareAudience,
         consentToAllRecruiters: extra.consentToAllRecruiters,
         consentToRecruiterEvidenceDetails: extra.shareAudience === "all-recruiters" ? true : undefined,
+        peerReviewShareOptions: extra.peerReviewShareOptions,
         recipientUserId: extra.recipientUserId,
         credentialId: credential.id,
         ...(versionIds.length > 0 ? { competencyVersionIds: versionIds } : {}),
@@ -161,11 +167,13 @@ export function SignedPresentationCard({ onBack }: { onBack: () => void }) {
     credentialIds: string[];
     selectedFields: string[];
     evidenceModesByCredential: Record<string, import("@/services/api/wallet.api").ShareEvidenceModes>;
+    peerReviewShareOptions: import("./ShareDisclosureScreens").PeerReviewShareOptions;
   }) => {
     await shareSelected(input.credentialIds, input.selectedFields, {
       shareAudience: "all-recruiters",
       consentToAllRecruiters: true,
       evidenceModesByCredential: input.evidenceModesByCredential,
+      peerReviewShareOptions: input.peerReviewShareOptions,
     });
     toast({ title: "Visible to all SIJIL recruiters" });
   };

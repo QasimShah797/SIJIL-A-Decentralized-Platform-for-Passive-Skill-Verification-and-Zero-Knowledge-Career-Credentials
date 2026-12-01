@@ -17,6 +17,7 @@ import {
 import { exportCredentialCollection, loadLocalCredentials, saveCredentialPayload, saveImportedCredential, type LocalCredentialRecord } from "@/lib/credentials/collection";
 import { getCredentialDocumentApi, getTrustedIssuerKeyApi } from "@/services/api/credentials.api";
 import { verifyCredentialLedgerApi } from "@/services/api/ledger.api";
+import { displayCredentialIssuer } from "@/lib/display-credential-issuer";
 import { useSsiIdentity } from "@/hooks/useSsiIdentity";
 
 type CardSource = {
@@ -98,7 +99,10 @@ export function LearnerCredentialWallet({
         next.push({
           id: source.id,
           skill: file ? credentialSkill(file) : server?.skill || server?.name || "Achievement",
-          issuer: source.issuerName || (file ? credentialIssuer(file) : "Unknown issuer"),
+          issuer: displayCredentialIssuer({
+            issuerName: source.issuerName || (file && !server?.issuerDid ? credentialIssuer(file) : null),
+            issuerDid: issuerDid || (server?.issuerDid ?? null),
+          }),
           issued: dates.issued ?? server?.validFrom ?? null,
           expires: dates.expires,
           signature,

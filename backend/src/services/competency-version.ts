@@ -128,13 +128,58 @@ export function applyAnchorResult(
   return { ...version, anchorStatus: "confirmed", anchorTxId: result.txId.trim() };
 }
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/** Explicit version ids from a selective-disclosure payload (no substring matching). */
+export function disclosedCompetencyVersionIds(payload: unknown): string[] {
+  const row = asRecord(payload);
+  if (!row) return [];
+  const ids: string[] = [];
+  if (typeof row.versionId === "string" && row.versionId.trim()) ids.push(row.versionId.trim());
+  if (Array.isArray(row.competencyVersionIds)) {
+    for (const value of row.competencyVersionIds) {
+      if (typeof value === "string" && value.trim()) ids.push(value.trim());
+    }
+  }
+  return ids;
+}
+
+/** Explicit credential ids a recruiter was granted in the share payload. */
+export function disclosedCredentialIds(payload: unknown): string[] {
+  const row = asRecord(payload);
+  if (!row) return [];
+  const ids: string[] = [];
+  if (typeof row.sharedCredentialId === "string" && row.sharedCredentialId.trim()) {
+    ids.push(row.sharedCredentialId.trim());
+  }
+  const selective = asRecord(row.selectiveDisclosure);
+  if (selective && typeof selective.credentialId === "string" && selective.credentialId.trim()) {
+    ids.push(selective.credentialId.trim());
+  }
+  if (typeof row.credentialId === "string" && row.credentialId.trim()) {
+    ids.push(row.credentialId.trim());
+  }
+  return ids;
+}
+
 export function recruiterMaySeeVersion(version: CompetencyVersion, disclosedPayloads: unknown[]): boolean {
   return disclosedPayloads.some((payload) => {
-    const text = JSON.stringify(payload ?? "");
-    return text.includes(version.id) || (version.credentialId !== null && text.includes(version.credentialId));
+    if (disclosedCompetencyVersionIds(payload).includes(version.id)) return true;
+    if (version.credentialId && disclosedCredentialIds(payload).includes(version.credentialId)) {
+      return true;
+    }
+    return false;
   });
 }
 
+/**
+ * Recruiter-safe version summary. Evidence reference/summary stay private;
+ * only the source category is exposed for longitudinal labeling.
+ */
 export function publicRecruiterVersion(version: CompetencyVersion) {
   return {
     id: version.id,
@@ -145,5 +190,7 @@ export function publicRecruiterVersion(version: CompetencyVersion) {
     createdAt: version.createdAt,
     credentialId: version.credentialId,
     hasCredential: Boolean(version.credentialId),
+    evidenceSource: version.evidenceSource,
+    previousVersionId: version.previousVersionId,
   };
 }

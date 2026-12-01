@@ -50,7 +50,10 @@ import {
   competencyFromSharePayload,
 } from "../utils/public-credential-map";
 import { enforcePrivateGithubDisclosure, redactExactValues, recruiterShareExactPreferences } from "../utils/exact-value-redaction";
-import { loadRecruiterEvidenceDetails } from "./recruiter-evidence-details";
+import {
+  loadRecruiterEvidenceDetails,
+  normalizePeerReviewShareOptions,
+} from "./recruiter-evidence-details";
 import { isMissingColumnError } from "../utils/supabase-errors";
 import { githubSyncService } from "./github-sync.service";
 import { disclosurePreferencesStore } from "./disclosure-preferences.service";
@@ -1869,11 +1872,52 @@ export class WalletService {
       useSelectedRecruiterDetails ? recruiterShareExactPreferences({ evidenceModes }) : exact,
     );
     if (useSelectedRecruiterDetails) disclosedPayload.recruiterEvidenceConsent = "selected-details-v1";
+    const peerReviewShareOptions = normalizePeerReviewShareOptions(
+      evidenceModes.peer_reviews === "details" ? input.peerReviewShareOptions : null,
+    );
     if (useSelectedRecruiterDetails && input.consentToRecruiterEvidenceDetails === true
       && (evidenceModes.lms_evidence === "details" || evidenceModes.peer_reviews === "details")) {
       disclosedPayload.recruiterEvidenceDetails = await loadRecruiterEvidenceDetails(
-        db(), record, evidenceModes, fieldsForPayload.includes("competency_name"),
+        db(),
+        record,
+        evidenceModes,
+        fieldsForPayload.includes("competency_name"),
+        peerReviewShareOptions,
       );
+    }
+    if (evidenceModes.peer_reviews === "details") {
+      disclosedPayload.peerReviewShareOptions = peerReviewShareOptions;
+      const evidence = disclosedPayload.evidence && typeof disclosedPayload.evidence === "object"
+        && !Array.isArray(disclosedPayload.evidence)
+        ? disclosedPayload.evidence as Record<string, unknown>
+        : {};
+      const details = disclosedPayload.recruiterEvidenceDetails && typeof disclosedPayload.recruiterEvidenceDetails === "object"
+        ? disclosedPayload.recruiterEvidenceDetails as Record<string, unknown>
+        : null;
+      const reviewRows = Array.isArray(details?.reviews) ? details.reviews : [];
+      const prior = evidence.peerReviews && typeof evidence.peerReviews === "object" && !Array.isArray(evidence.peerReviews)
+        ? evidence.peerReviews as Record<string, unknown>
+        : {};
+      const feedbackShared = peerReviewShareOptions.includeFeedback
+        && reviewRows.some((row) => {
+          const item = row && typeof row === "object" ? row as Record<string, unknown> : {};
+          return typeof item.feedback === "string" && item.feedback.trim().length > 0;
+        });
+      const detailRequested = peerReviewShareOptions.includeFeedback
+        || peerReviewShareOptions.includeReviewerIdentity;
+      evidence.peerReviews = {
+        ...prior,
+        reviewCount: detailRequested
+          ? reviewRows.length
+          : (typeof prior.reviewCount === "number" ? prior.reviewCount : reviewRows.length),
+        feedbackShared,
+        identityShared: peerReviewShareOptions.includeReviewerIdentity && reviewRows.some((row) => {
+          const item = row && typeof row === "object" ? row as Record<string, unknown> : {};
+          return typeof item.reviewer === "string" && item.reviewer.trim().length > 0;
+        }),
+        summary: typeof prior.summary === "string" ? prior.summary : "Peer reviews on file",
+      };
+      disclosedPayload.evidence = evidence;
     }
     disclosedPayload.shareScope = shareScope;
     disclosedPayload.evidenceModes = evidenceModes;
@@ -1881,9 +1925,10 @@ export class WalletService {
     if (!publicLink && input.competencyVersionIds && input.competencyVersionIds.length > 0) {
       const { listLearnerVersions } = await import("./competency-version.store");
       const owned = await listLearnerVersions(userId);
+      // Learner-selected version ids may include prior skill versions for longitudinal
+      // disclosure. Only issued rows with a stored credential id are shareable.
       const allowed = input.competencyVersionIds.filter((id) => owned.some((row) =>
-        row.id === id && row.status === "issued" && row.credentialId
-          && (input.shareAudience !== "all-recruiters" || row.credentialId === issuedCred?.id),
+        row.id === id && row.status === "issued" && Boolean(row.credentialId),
       ));
       if (allowed.length !== input.competencyVersionIds.length) {
         throw new AppError("Only an issued credential version can be shared.", 409);

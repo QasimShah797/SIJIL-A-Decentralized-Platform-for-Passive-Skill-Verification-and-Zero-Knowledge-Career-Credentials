@@ -122,4 +122,26 @@ describe("secure competency versions", () => {
     assert.equal(recruiterMaySeeVersion(first, [share]), true);
     assert.equal(recruiterMaySeeVersion(second, [share]), false);
   });
+
+  it("does not treat accidental UUID substrings as disclosure", () => {
+    const first = {
+      ...pending(),
+      status: "issued" as const,
+      credentialId: OLD_CREDENTIAL,
+      validationReference: "gate-1",
+    };
+    const noisy = {
+      note: `mention of ${first.id.slice(0, 8)} only`,
+      sharedCredentialId: "999e4567-e89b-42d3-a456-426614174999",
+    };
+    assert.equal(recruiterMaySeeVersion(first, [noisy]), false);
+    assert.equal(
+      recruiterMaySeeVersion(first, [{ competencyVersionIds: [first.id] }]),
+      true,
+    );
+    assert.equal(
+      recruiterMaySeeVersion(first, [{ sharedCredentialId: OLD_CREDENTIAL }]),
+      true,
+    );
+  });
 });

@@ -20,8 +20,13 @@ export const corsHeaders = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
-const MOODLE_BASE_URL = Deno.env.get("MOODLE_BASE_URL");
-const MOODLE_TOKEN = Deno.env.get("MOODLE_TOKEN");
+/** Read at call time so tests can set secrets before sync runs. Never log token values. */
+function moodleBaseUrlEnv(): string | undefined {
+  return Deno.env.get("MOODLE_BASE_URL") ?? undefined;
+}
+function moodleTokenEnv(): string | undefined {
+  return Deno.env.get("MOODLE_TOKEN") ?? undefined;
+}
 
 /** Live SIJIL Moodle instance (MoodleCloud hosts are retired). */
 export const EXPECTED_MOODLE_SITE_URL = "https://sijil-lms.duckdns.org";
@@ -35,9 +40,10 @@ export function logMoodleEnvConfig(): {
   tokenLength: number;
   restEndpoint: string | null;
 } {
-  const baseUrl = MOODLE_BASE_URL?.trim().replace(/\/+$/, "") ?? null;
-  const tokenExists = Boolean(MOODLE_TOKEN?.trim());
-  const tokenLength = MOODLE_TOKEN?.trim().length ?? 0;
+  const baseUrl = moodleBaseUrlEnv()?.trim().replace(/\/+$/, "") ?? null;
+  const token = moodleTokenEnv();
+  const tokenExists = Boolean(token?.trim());
+  const tokenLength = token?.trim().length ?? 0;
   const restEndpoint = baseUrl ? `${baseUrl}/webservice/rest/server.php` : null;
 
   if (!moodleEnvLogged) {
@@ -136,7 +142,29 @@ export type MoodleSyncErrorCode =
   | "UNAUTHORIZED";
 
 export const MOODLE_GRADE_PERMISSION_WARNING =
-  "Moodle token lacks permission to read assignment grades. Enable assignment and grade web service permissions in Moodle (mod_assign_get_assignments, mod_assign_get_grades, mod_assign_get_submissions, gradereport_user_get_grade_items).";
+  "Moodle token lacks permission to read assignment grades. Enable least-privilege webservice functions: mod_assign_get_assignments, mod_assign_get_submission_status, mod_assign_get_submissions, mod_assign_get_grades.";
+
+export const MOODLE_GRADE_REPORT_OPTIONAL_WARNING =
+  "Moodle grade report enrichment unavailable (gradereport_user_get_grade_items). Assignment grades still sync via mod_assign_get_submission_status when released. Optional admin step: enable gradereport_user_get_grade_items plus moodle/grade:viewall or moodle/grade:view for non-assignment grade items.";
+
+/** Exported for regression coverage of Moodle permission phrasing. */
+export function isAccessControlError(message: string, errorcode?: string): boolean {
+  const m = message.toLowerCase();
+  const code = (errorcode ?? "").toLowerCase();
+  return (
+    code.includes("accessexception") ||
+    code === "accessdenied" ||
+    code === "nopermission" ||
+    code === "requirecapability" ||
+    code.includes("nopermission") ||
+    m.includes("access control exception") ||
+    m.includes("access denied") ||
+    m.includes("not allowed") ||
+    m.includes("cannot view grades") ||
+    m.includes("do not currently have permissions") ||
+    m.includes("sorry, but you do not currently have permissions")
+  );
+}
 
 export class MoodleSyncError extends Error {
   code: MoodleSyncErrorCode;
@@ -205,18 +233,6 @@ async function dbUpsert(
   );
 }
 
-function isAccessControlError(message: string, errorcode?: string): boolean {
-  const m = message.toLowerCase();
-  const code = (errorcode ?? "").toLowerCase();
-  return (
-    code.includes("accessexception") ||
-    code === "accessdenied" ||
-    m.includes("access control exception") ||
-    m.includes("access denied") ||
-    m.includes("not allowed")
-  );
-}
-
 async function tryCallMoodle(
   wsfunction: string,
   paramsObj: Record<string, unknown> = {},
@@ -262,6 +278,7 @@ async function fetchCourseGradeReport(
   accessDenied: boolean;
   items: Record<string, unknown>[];
   failedWsfunction?: string;
+  unavailableMessage?: string;
 }> {
   const byAssignmentId = new Map<number, GradeReportItem>();
   const byName = new Map<string, GradeReportItem>();
@@ -294,6 +311,7 @@ async function fetchCourseGradeReport(
     }
   };
 
+  // Gradebook enrichment only — never abort assignment sync when this WS fails.
   let result: Awaited<ReturnType<typeof tryCallMoodle>>;
   try {
     result = await tryCallMoodle("gradereport_user_get_grade_items", {
@@ -302,16 +320,26 @@ async function fetchCourseGradeReport(
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    const accessDenied = err instanceof MoodleSyncError && err.code === "MOODLE_ACCESS_DENIED";
     logSyncStage("gradereport_user_get_grade_items_failed", {
       courseId,
       courseName,
       moodleUserId,
+      accessDenied,
       error: msg,
+      optional: true,
     });
-    throw err;
+    return {
+      byAssignmentId,
+      byName,
+      items: [],
+      accessDenied,
+      failedWsfunction: "gradereport_user_get_grade_items",
+      unavailableMessage: msg,
+    };
   }
 
-  if (!result.ok && byAssignmentId.size === 0) {
+  if (!result.ok) {
     logSyncStage("gradereport_user_get_grade_items_failed", {
       courseId,
       courseName,
@@ -319,18 +347,23 @@ async function fetchCourseGradeReport(
       wsfunction: result.wsfunction,
       accessDenied: result.accessDenied,
       error: result.message,
+      optional: true,
     });
-    return { byAssignmentId, byName, items: [], accessDenied: result.accessDenied, failedWsfunction: result.wsfunction };
+    return {
+      byAssignmentId,
+      byName,
+      items: [],
+      accessDenied: result.accessDenied,
+      failedWsfunction: result.wsfunction,
+      unavailableMessage: result.message,
+    };
   }
 
-  let items: Record<string, unknown>[] = [];
-  if (result.ok) {
-    const users = (result.data as { usergrades?: { userid?: number; gradeitems?: Record<string, unknown>[] }[] })?.usergrades ?? [];
-    const userGrades = users.find((row) => Number(row.userid) === moodleUserId)
-      ?? (users.length === 1 && users[0].userid == null ? users[0] : undefined);
-    items = userGrades?.gradeitems ?? [];
-    ingestGradeItems(items, "gradereport_user_get_grade_items");
-  }
+  const users = (result.data as { usergrades?: { userid?: number; gradeitems?: Record<string, unknown>[] }[] })?.usergrades ?? [];
+  const userGrades = users.find((row) => Number(row.userid) === moodleUserId)
+    ?? (users.length === 1 && users[0].userid == null ? users[0] : undefined);
+  const items = userGrades?.gradeitems ?? [];
+  ingestGradeItems(items, "gradereport_user_get_grade_items");
 
   logSyncStage("gradereport_user_get_grade_items_result", {
     courseId,
@@ -382,7 +415,8 @@ export async function callMoodle(
   paramsObj: Record<string, unknown> = {},
 ) {
   logMoodleEnvConfig();
-  if (!MOODLE_BASE_URL?.trim() || !MOODLE_TOKEN?.trim()) {
+  const moodleToken = moodleTokenEnv()?.trim();
+  if (!moodleBaseUrlEnv()?.trim() || !moodleToken) {
     throw new MoodleSyncError(
       "INVALID_MOODLE_TOKEN",
       "Moodle is not configured (missing MOODLE_BASE_URL or MOODLE_TOKEN).",
@@ -390,7 +424,7 @@ export async function callMoodle(
   }
 
   const params = new URLSearchParams();
-  params.append("wstoken", MOODLE_TOKEN);
+  params.append("wstoken", moodleToken);
   params.append("wsfunction", wsfunction);
   params.append("moodlewsrestformat", "json");
 
@@ -1167,28 +1201,40 @@ type LastAttemptExtract = {
   submittedAt: string | null;
 };
 
-/** Primary grade/feedback source: mod_assign_get_submission_status → lastattempt */
+/** Primary grade/feedback source: mod_assign_get_submission_status → feedback / lastattempt */
 function extractFromSubmissionStatusResponse(
   response: Record<string, unknown> | null,
 ): LastAttemptExtract {
   const lastAttempt = (response?.lastattempt as Record<string, unknown> | undefined) ?? null;
+  const feedback = (response?.feedback as Record<string, unknown> | undefined) ?? null;
   const submission = lastAttempt ?? undefined;
   const submissionFound = Boolean(lastAttempt);
 
-  const feedbackGrade = (response?.feedback as Record<string, unknown> | undefined)?.grade as Record<string, unknown> | undefined;
-  const attemptGrade = lastAttempt?.grade as Record<string, unknown> | undefined;
-  const attemptResult = readMoodleAssignmentGrade(attemptGrade);
-  const feedbackResult = readMoodleAssignmentGrade(feedbackGrade);
-  const grade = attemptResult.grade ?? feedbackResult.grade;
-  const gradeMax = attemptResult.gradeMax ?? feedbackResult.gradeMax;
+  // Moodle commonly returns feedback.grade as a plain string ("95.00000") plus
+  // feedback.gradefordisplay HTML. Older/test shapes nest a grade object instead.
+  const attemptResult = readMoodleAssignmentGrade(lastAttempt?.grade);
+  const feedbackResult = readMoodleAssignmentGrade(feedback);
+  const grade = feedbackResult.grade ?? attemptResult.grade;
+  const gradeMax = feedbackResult.gradeMax ?? attemptResult.gradeMax;
 
-  const feedbackPlugins = (lastAttempt?.feedbackplugins as unknown[]) ?? [];
+  const attemptGradeRecord = asGradeRecord(lastAttempt?.grade);
+  const nestedFeedbackGrade = asGradeRecord(feedback?.grade);
+  const feedbackPlugins = [
+    ...((feedback?.plugins as unknown[]) ?? []),
+    ...((lastAttempt?.feedbackplugins as unknown[]) ?? []),
+  ];
   const feedbackText = extractFeedbackFromFeedbackPlugins(feedbackPlugins);
   const feedbackFound = Boolean(feedbackText?.trim());
 
   const gradedAt = tsToIso(
-    attemptGrade?.dategraded ?? attemptGrade?.timemodified
-      ?? feedbackGrade?.dategraded ?? feedbackGrade?.timemodified ?? lastAttempt?.timemodified,
+    feedback?.gradeddate
+      ?? feedback?.dategraded
+      ?? feedback?.timemodified
+      ?? nestedFeedbackGrade?.dategraded
+      ?? nestedFeedbackGrade?.timemodified
+      ?? attemptGradeRecord?.dategraded
+      ?? attemptGradeRecord?.timemodified
+      ?? lastAttempt?.timemodified,
   );
   const submittedAt = tsToIso(
     lastAttempt?.timemodified ?? lastAttempt?.timecreated,
@@ -1205,6 +1251,12 @@ function extractFromSubmissionStatusResponse(
     gradedAt,
     submittedAt,
   };
+}
+
+function asGradeRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
 }
 
 function logAssignmentSyncDebug(
@@ -1808,13 +1860,24 @@ async function fetchAssignmentSubmissionAndGrade(
     gradedAt = extracted.gradedAt;
     submittedAt = extracted.submittedAt;
 
-    if (lastAttempt) {
+    if (lastAttempt || grade !== null || submissionStatus?.feedback) {
+      const attemptGrade = asGradeRecord(lastAttempt?.grade);
+      const feedbackPayload = asGradeRecord(submissionStatus?.feedback);
       gradeRow = {
-        ...(lastAttempt.grade as Record<string, unknown> ?? {}),
-        value: (lastAttempt.grade as Record<string, unknown> | undefined)?.value ?? grade,
-        max: (lastAttempt.grade as Record<string, unknown> | undefined)?.max ?? gradeMax,
-        feedbackplugins: lastAttempt.feedbackplugins,
-        _source: "mod_assign_get_submission_status.lastattempt",
+        ...(attemptGrade ?? {}),
+        // Persist scalar Moodle feedback.grade strings without spreading them as char maps.
+        grade: attemptGrade?.grade
+          ?? (typeof feedbackPayload?.grade === "string" || typeof feedbackPayload?.grade === "number"
+            ? feedbackPayload.grade
+            : grade),
+        value: attemptGrade?.value ?? grade,
+        max: attemptGrade?.max ?? gradeMax,
+        gradefordisplay: feedbackPayload?.gradefordisplay ?? attemptGrade?.gradefordisplay,
+        gradeddate: feedbackPayload?.gradeddate ?? attemptGrade?.dategraded,
+        feedbackplugins: lastAttempt?.feedbackplugins ?? feedbackPayload?.plugins,
+        _source: lastAttempt
+          ? "mod_assign_get_submission_status.lastattempt"
+          : "mod_assign_get_submission_status.feedback",
       };
     }
 
@@ -2344,7 +2407,7 @@ export async function syncLearnerMoodleActivities(
 
     const gradeReport = await fetchCourseGradeReport(moodleUserId, courseId, courseName);
     // Grade report is enrichment only. Assignment APIs already carry grades and feedback.
-    if (courseAssignApiDenied && gradeReport.accessDenied && !gradePermissionWarningAdded) {
+    if (courseAssignApiDenied && !gradePermissionWarningAdded) {
       warnings.push(MOODLE_GRADE_PERMISSION_WARNING);
       gradePermissionWarningAdded = true;
     }
@@ -2353,7 +2416,12 @@ export async function syncLearnerMoodleActivities(
         courseId,
         courseName,
         wsfunction: gradeReport.failedWsfunction ?? "gradereport_user_get_grade_items",
+        accessDenied: gradeReport.accessDenied,
+        message: gradeReport.unavailableMessage ?? null,
       });
+      if (!warnings.includes(MOODLE_GRADE_REPORT_OPTIONAL_WARNING)) {
+        warnings.push(MOODLE_GRADE_REPORT_OPTIONAL_WARNING);
+      }
     }
 
     for (const assign of courseAssignments) {
@@ -2402,14 +2470,24 @@ export async function syncLearnerMoodleActivities(
         throw err;
       }
 
-      const feedbackGrade = (submissionStatusPayload?.feedback as Record<string, unknown> | undefined)?.grade as Record<string, unknown> | undefined;
+      const feedbackPayload = asGradeRecord(submissionStatusPayload?.feedback);
       const restricted = Boolean(reportItem?.restricted)
-        || [submissionStatusPayload, lastAttemptPayload, submission, gradeRow, feedbackGrade].some(isMoodleGradeRestricted);
+        || [
+          submissionStatusPayload,
+          lastAttemptPayload,
+          submission,
+          gradeRow,
+          feedbackPayload,
+          feedbackPayload?.grade,
+          lastAttemptPayload?.grade,
+        ].some(isMoodleGradeRestricted);
       grade = restricted ? null : grade ?? reportItem?.grade ?? null;
       gradeMax ??= reportItem?.gradeMax ?? null;
       const gradeReleased = !restricted && (grade !== null
         || String(submission?.gradingstatus ?? gradeRow?.gradingstatus ?? "").toLowerCase() === "graded");
-      const assignApisDenied = courseAssignApiDenied || itemAssignDenied || gradeReport.accessDenied;
+      // Do not treat optional gradebook denial as assignment-grade denial — that wrongly
+      // replaces released mod_assign grades with "Grade access denied" / "Not Graded".
+      const assignApisDenied = courseAssignApiDenied || itemAssignDenied;
       const submissionStatus = restricted ? "Grade not released" : resolveAssignmentStatus(
         submission, gradeRow, grade, gradeReleased, assignApisDenied,
       );

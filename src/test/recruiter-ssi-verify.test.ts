@@ -50,6 +50,41 @@ describe("recruiter SSI verify mapping", () => {
     expect(identity.credentialId).toBe("cred-shared");
   });
 
+  it("does not display the learner institution as the credential issuer", () => {
+    const identity = extractDisclosedCredentialIdentity({
+      learner: { did: "did:key:z6Mkexample", institution: "CUST" },
+      credentialMetadata: [{
+        issuer_name: "CUST",
+        issuer_did: "did:web:issuer.cust.edu.pk",
+        valid_from: "2026-12-01T00:00:00.000Z",
+      }],
+      recruiterCredentialInfo: { issuer: "CUST" },
+    }, "cred-java");
+
+    expect(identity.issuer).toBe("SIJIL");
+    expect(identity.issuer).not.toBe("CUST");
+  });
+
+  it("maps legacy CUST issuer_name without DID to SIJIL", () => {
+    const identity = extractDisclosedCredentialIdentity({
+      recruiterCredentialInfo: { issuer: "CUST", issuedAt: "2026-12-01T00:00:00.000Z" },
+      credentialMetadata: [{ issuer_name: "CUST" }],
+    }, "cred-java");
+
+    expect(identity.issuer).toBe("SIJIL");
+  });
+
+  it("keeps a non-institution third-party issuer name", () => {
+    const identity = extractDisclosedCredentialIdentity({
+      credentialMetadata: [{
+        issuer_name: "DataCamp",
+        issuer_did: "did:web:issuer.datacamp.example",
+      }],
+    });
+
+    expect(identity.issuer).toBe("DataCamp");
+  });
+
   it("prefers version credential ids", () => {
     expect(pickSharedCredentialId({
       versionCredentialId: "from-version",

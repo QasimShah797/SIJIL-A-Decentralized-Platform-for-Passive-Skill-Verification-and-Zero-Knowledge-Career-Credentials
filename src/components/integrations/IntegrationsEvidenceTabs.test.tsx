@@ -39,6 +39,12 @@ describe("Moodle assignment grades in Learning Records", () => {
       .toEqual({ grade: 0, gradeMax: 100 });
     expect(readMoodleAssignmentGrade({ grade: -1, gradefordisplay: "-" }))
       .toEqual({ grade: null, gradeMax: null });
+    // Real Moodle submission_status feedback.grade is a scalar string.
+    expect(readMoodleAssignmentGrade("95.00000")).toEqual({ grade: 95, gradeMax: null });
+    expect(readMoodleAssignmentGrade({
+      grade: "18.00000",
+      gradefordisplay: "18.00 / 20.00",
+    })).toEqual({ grade: 18, gradeMax: 20 });
   });
 
   it("shows a formatted grade, missing synced grade, or ungraded result as appropriate", () => {

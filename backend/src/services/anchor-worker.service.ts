@@ -4,7 +4,7 @@
 import { z } from "zod";
 import { env } from "../config/env";
 import { AppError } from "../utils/AppError";
-import { isMissingColumnError } from "../utils/supabase-errors";
+import { isMissingColumnError, isMissingRelationError } from "../utils/supabase-errors";
 import { supabaseService } from "./supabase.service";
 import { getLedgerService } from "./ledger.factory";
 import { publicErrorMessage } from "./ledger.errors";
@@ -181,6 +181,40 @@ function schemaOrApp(error: unknown): Error {
   return new AppError(message, 500);
 }
 
+/**
+ * Best-effort sync for competency_credential_versions.anchor_status.
+ * Versioned compare UI reads this table; the Fabric worker owns credentials.anchor_status.
+ * Missing table/columns must not roll back a successful ledger mark.
+ */
+async function syncCompetencyVersionAnchor(
+  credentialId: string,
+  input: { status: "confirmed" | "failed"; txId: string | null; at: string },
+): Promise<void> {
+  try {
+    const { error } = await supabaseService.client
+      .from("competency_credential_versions")
+      .update({
+        anchor_status: input.status,
+        anchor_tx_id: input.txId,
+        updated_at: input.at,
+      })
+      .eq("credential_id", credentialId);
+    if (error && !isMissingColumnError(error) && !isMissingRelationError(error)) {
+      console.error(JSON.stringify({
+        level: "error",
+        event: "competency_version_anchor_sync_failed",
+        message: publicErrorMessage(error),
+      }));
+    }
+  } catch (err) {
+    console.error(JSON.stringify({
+      level: "error",
+      event: "competency_version_anchor_sync_failed",
+      message: publicErrorMessage(err),
+    }));
+  }
+}
+
 function asOutboxRow(value: Record<string, unknown>): OutboxCredential {
   return {
     id: String(value.id ?? ""),
@@ -232,6 +266,8 @@ export const supabaseAnchorStore: AnchorOutboxStore = {
     if (claimToken) query = query.eq("anchor_claim_token", claimToken);
     const { error } = await query;
     if (error) throw schemaOrApp(error);
+    // Keep competency version metadata aligned with the credential outbox (compare UI reads versions).
+    await syncCompetencyVersionAnchor(id, { status: "confirmed", txId, at: anchoredAt });
     // Wallet badge cache may still hold a pre-anchor "pending" hit for this id+hash.
     invalidateWalletLedgerStatus(id);
     publicVerifyCache.invalidateCredential(id);
@@ -290,6 +326,10 @@ export const supabaseAnchorStore: AnchorOutboxStore = {
       .eq("id", id);
 
     if (error) throw new AppError(error.message, 500);
+    // Only mirror terminal failure into the version row (retries stay credential-outbox local).
+    if (attempts >= env.FABRIC_ANCHOR_MAX_ATTEMPTS) {
+      await syncCompetencyVersionAnchor(id, { status: "failed", txId: null, at });
+    }
   },
 
   async getByIdOrUri(idOrUri) {

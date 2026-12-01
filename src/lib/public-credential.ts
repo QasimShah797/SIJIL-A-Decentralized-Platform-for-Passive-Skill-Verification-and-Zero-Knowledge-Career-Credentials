@@ -4,6 +4,7 @@
  * without leaking fields the learner did not share.
  */
 
+import { displayCredentialIssuer } from "./display-credential-issuer";
 import { skillTrustFromRow } from "./share-trust";
 
 export type PublicShareStatus = "valid" | "revoked" | "expired" | "invalid";
@@ -325,7 +326,11 @@ function certificationsFromPayload(payload: Record<string, unknown>): AtsResumeC
   const rows = asRecords(payload.credentialMetadata);
   return rows.map((row) => ({
     name: asText(row.skill_name) || asText(row.name) || asText(row.title) || "Issued credential",
-    issuer: asNullableText(row.issuer_name ?? row.issuer),
+    issuer: (() => {
+      const raw = asNullableText(row.issuer_name ?? row.issuer);
+      const did = asNullableText(row.issuer_did);
+      return raw || did ? displayCredentialIssuer({ issuerName: raw, issuerDid: did }) : null;
+    })(),
     issuedAt: asNullableText(row.issued_at ?? row.created_at),
   })).filter((item) => item.name);
 }

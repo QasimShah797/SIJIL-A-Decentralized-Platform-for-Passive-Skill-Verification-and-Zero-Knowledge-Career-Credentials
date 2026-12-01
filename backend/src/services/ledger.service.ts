@@ -23,6 +23,15 @@ import type {
 
 const CONTRACT_NAME_DEFAULT = "CredentialAnchor";
 
+/**
+ * Read-only reachability probe for CredentialAnchor.VerifyCredential.
+ * Must be a UUID — the chaincode rejects non-UUID credential ids before
+ * evaluating ledger state. Never used with submitTransaction.
+ */
+export const LEDGER_HEALTH_PROBE_CREDENTIAL_ID = "00000000-0000-4000-8000-000000000001";
+/** 32-byte hex hash placeholder; existence on ledger is irrelevant for reachability. */
+export const LEDGER_HEALTH_PROBE_HASH = "0".repeat(64);
+
 export interface FabricEnabledConfig {
   enabled: true;
   peerEndpoint: string;
@@ -66,7 +75,8 @@ export class LedgerService implements LedgerPort {
       return false;
     }
     try {
-      await this.verifyCredential("health-probe", "0");
+      // evaluate-only: missing probe credential still proves Gateway + chaincode are up
+      await this.verifyCredential(LEDGER_HEALTH_PROBE_CREDENTIAL_ID, LEDGER_HEALTH_PROBE_HASH);
       return true;
     } catch (err) {
       if (err instanceof LedgerDisabledError) {

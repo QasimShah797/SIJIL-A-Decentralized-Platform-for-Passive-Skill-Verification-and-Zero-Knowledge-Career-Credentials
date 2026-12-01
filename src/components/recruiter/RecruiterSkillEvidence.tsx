@@ -141,12 +141,29 @@ export function sharedEvidenceForSkill(card: RecruiterSkillCard) {
     asText(row.course) && asText(row.activity) && numberOrNull(row.obtainedMarks) != null
     && (numberOrNull(row.maximumMarks) ?? 0) > 0 && numberOrNull(row.percentage) != null) : [];
   const reviews = current ? records(snapshot?.reviews).filter((row) =>
-    ["GitHub Contributor", "Moodle Teacher"].includes(asText(row.source)) && formatCommitDate(row.submittedAt)) : [];
+    ["GitHub Contributor", "Moodle Teacher", "SIJIL Peer Review"].includes(asText(row.source))
+    && formatCommitDate(row.submittedAt)) : [];
+  const peerSummary = asRecord(evidence.peerReviews);
+  const peerOptions = asRecord(card.payload.peerReviewShareOptions);
+  const hasPeerOptions = peerOptions != null;
+  const peerDetailsRequested = modes?.peer_reviews === "details" && (
+    peerSummary?.feedbackShared === true
+    || (hasPeerOptions && peerOptions.includeFeedback !== false)
+  );
+  const peerSummaryCount = numberOrNull(peerSummary?.reviewCount)
+    ?? (Array.isArray(evidence.peerReviews) ? evidence.peerReviews.length : 0);
+  // Share details mode freezes a count/summary; snapshot review rows are optional and
+  // only appear when eligible submitted reviews (or Moodle teacher feedback) were disclosed.
+  const peerDisclosed = reviews.length > 0
+    || peerSummaryCount > 0
+    || (Array.isArray(evidence.peerReviews) && evidence.peerReviews.length > 0)
+    || (card.selectedFields.includes("peer_reviews") && peerDetailsRequested);
   const categories = PROFILE_EVIDENCE.filter(({ key, field }) => {
     const value = evidence[key];
     if (modes?.[field] === "omit" || modes?.[field] === "private") return false;
     if (key === "lms") return card.selectedFields.includes(field) && moodle.length > 0;
-    if (key === "peerReviews") return card.selectedFields.includes(field) && reviews.length > 0;
+    // Details shares put a summary in evidence.peerReviews; snapshot rows are optional.
+    if (key === "peerReviews") return card.selectedFields.includes(field) && peerDisclosed;
     return (card.selectedFields.includes(field) || card.selectedFields.includes("complete_evidence_package"))
       && (Array.isArray(value) ? value.length > 0 : Object.keys(asRecord(value) ?? {}).length > 0);
   });
@@ -156,11 +173,19 @@ export function sharedEvidenceForSkill(card: RecruiterSkillCard) {
     evidence: Object.fromEntries(categories.map(({ key }) => [key, evidence[key]])),
   };
   const ledger = buildEvidenceLedger(scopedPayload, card.competencyId, selected);
-  return { categories, evidence, ledger, inspector: inspectorViewFromLedger(ledger), moodle, reviews };
+  return {
+    categories,
+    evidence,
+    ledger,
+    inspector: inspectorViewFromLedger(ledger),
+    moodle,
+    reviews,
+    peerDetailsRequested,
+  };
 }
 
 function SharedEvidenceRows({ card }: { card: RecruiterSkillCard }) {
-  const { categories, evidence, ledger, inspector, moodle, reviews } = sharedEvidenceForSkill(card);
+  const { categories, evidence, ledger, inspector, moodle, reviews, peerDetailsRequested } = sharedEvidenceForSkill(card);
   const courseCount = new Set(moodle.map((row) => asText(row.course))).size;
   return (
     <section className="candidate-evidence" aria-label="Shared evidence">
@@ -169,8 +194,20 @@ function SharedEvidenceRows({ card }: { card: RecruiterSkillCard }) {
       {categories.map(({ source, key, label, icon: Icon }) => {
         const rows = ledger.filter((item) => item.source === source);
         const summary = asRecord(evidence[key]);
+        const peerCount = reviews.length > 0
+          ? reviews.length
+          : (numberOrNull(summary?.reviewCount) ?? 0);
         const description = source === "practical_task" ? "Completed assessment"
-          : source === "peer_review" ? `${reviews.length} shared ${reviews.length === 1 ? "review" : "reviews"}`
+          : source === "peer_review"
+            ? (reviews.length > 0
+              ? `${peerCount} shared ${peerCount === 1 ? "review" : "reviews"}`
+              : peerDetailsRequested
+                ? (peerCount > 0
+                  ? `${peerCount} ${peerCount === 1 ? "review" : "reviews"} · details unavailable`
+                  : "Detailed sharing authorized · no eligible reviews")
+                : peerCount > 0
+                  ? `${peerCount} ${peerCount === 1 ? "review" : "reviews"} · summary only`
+                  : asText(summary?.summary) || "Peer review evidence shared")
           : source === "lms"
             ? `${countLabel(courseCount, "course")} · ${gradedCountLabel(moodle)}`
             : asText(summary?.summary) || rows[0]?.detail || asText(summary?.status) || "Shared evidence";
@@ -202,7 +239,12 @@ function SharedEvidenceRows({ card }: { card: RecruiterSkillCard }) {
             ) : source === "lms" ? (
               <SharedMoodleGrades rows={moodle} />
             ) : source === "peer_review" ? (
-              <SharedPeerReviews rows={reviews} />
+              <SharedPeerReviews
+                rows={reviews}
+                summary={summary}
+                competencyName={displayRecruiterSkillName(card.name)}
+                detailsRequested={peerDetailsRequested}
+              />
             ) : rows.length ? (
               <ul className="space-y-2 border-t border-blue-100 px-4 py-3 text-sm">
                 {rows.map((item) => (
@@ -268,34 +310,110 @@ function SharedMoodleGrades({ rows }: { rows: Record<string, unknown>[] }) {
   </div>;
 }
 
-function SharedPeerReviews({ rows }: { rows: Record<string, unknown>[] }) {
-  return <div className="candidate-shared-details">
-    {rows.map((row, index) => {
-      const reviewer = asText(row.reviewer);
-      const source = asText(row.source);
-      const rating = numberOrNull(row.rating);
-      const recommendation = asText(row.recommendation);
-      const feedback = asText(row.feedback);
-      return <article className="candidate-peer-detail" key={index}>
-        <div className="candidate-peer-header">
-          <div className="candidate-peer-identity"><span aria-hidden="true">{(reviewer || source)[0]}</span><div>
-            {reviewer && <strong>{reviewer}</strong>}<p>{source}</p>
-          </div></div>
-          {(asText(row.project) || asText(row.competency)) && <div className="candidate-peer-context">
-            {asText(row.project) && <p>{source === "Moodle Teacher" ? "Course" : "Project"}: {asText(row.project)}</p>}
-            {asText(row.competency) && <p>Competency: {asText(row.competency)}</p>}
-          </div>}
-          {rating != null && Number.isInteger(rating) && rating >= 1 && rating <= 5 && <div className="candidate-peer-rating">
-            <span aria-hidden="true">{[1, 2, 3, 4, 5].map((star) => <Star key={star} size={17} className={star <= rating ? "fill-amber-500 text-amber-500" : "text-slate-400"} />)}</span>
-            <strong>{rating} / 5</strong>
-          </div>}
-          {recommendation && <span className={/^(support|recommended)$/i.test(recommendation) ? "candidate-graded-badge" : "candidate-review-badge"}>{recommendation}</span>}
-          <span className="candidate-detail-inline"><CalendarDays size={15} aria-hidden="true" />{formatCommitDate(row.submittedAt)}</span>
-        </div>
-        {feedback && <p className="candidate-peer-feedback"><strong>Review Feedback:</strong> {feedback}</p>}
-      </article>;
-    })}
-  </div>;
+function SharedPeerReviews({
+  rows,
+  summary,
+  competencyName,
+  detailsRequested = false,
+}: {
+  rows: Record<string, unknown>[];
+  summary: Record<string, unknown> | null;
+  competencyName: string;
+  detailsRequested?: boolean;
+}) {
+  if (rows.length === 0) {
+    const count = numberOrNull(summary?.reviewCount) ?? 0;
+    return (
+      <div className="candidate-shared-details border-t border-blue-100 px-4 py-3 text-sm text-slate-700">
+        <p className="font-semibold text-slate-900">
+          {detailsRequested
+            ? "Detailed peer-review sharing was authorized, but no eligible review details were available for this credential."
+            : "Review details are private. The learner has shared only the review summary."}
+        </p>
+        <ul className="mt-2 space-y-1 text-xs text-slate-600">
+          <li>Related competency: {competencyName}</li>
+          <li>Review status: {detailsRequested ? "Details unavailable" : "Shared summary"}</li>
+          {count > 0 ? <li>{count} {count === 1 ? "review" : "reviews"} disclosed</li> : null}
+        </ul>
+      </div>
+    );
+  }
+
+  return (
+    <div className="candidate-shared-details candidate-peer-list">
+      {rows.map((row, index) => {
+        const reviewer = asText(row.reviewer) || "Anonymous Reviewer";
+        const source = asText(row.source);
+        const role = asText(row.role)
+          || (source === "Moodle Teacher" ? "Grader / Instructor"
+            : source === "GitHub Contributor" ? "Project Collaborator" : "");
+        const rating = numberOrNull(row.rating);
+        const recommendation = asText(row.recommendation);
+        const feedback = asText(row.feedback);
+        const status = asText(row.status) || "Completed";
+        const submitted = formatCommitDate(row.submittedAt);
+        const hasRating = rating != null && Number.isInteger(rating) && rating >= 1 && rating <= 5;
+        return (
+          <details className="candidate-peer-detail" key={index} open>
+            <summary className="candidate-peer-summary">
+              <div className="candidate-peer-identity">
+                <span aria-hidden="true">{reviewer[0]?.toUpperCase() || "A"}</span>
+                <div>
+                  <strong>{reviewer}</strong>
+                  <p>{[role || source || "Peer Review", submitted].filter(Boolean).join(" · ")}</p>
+                </div>
+              </div>
+              <span className="candidate-graded-badge">{status}</span>
+              <ChevronDown className="candidate-evidence-chevron size-4 shrink-0 text-sijil-blue" aria-hidden="true" />
+            </summary>
+            <div className="candidate-peer-body">
+              <dl className="candidate-peer-meta">
+                <div><dt>Related competency</dt><dd>{asText(row.competency) || competencyName}</dd></div>
+                {asText(row.project) ? (
+                  <div>
+                    <dt>{source === "Moodle Teacher" ? "Course" : "Project"}</dt>
+                    <dd>{asText(row.project)}</dd>
+                  </div>
+                ) : null}
+                {source ? <div><dt>Review source</dt><dd>{source}</dd></div> : null}
+                {role ? <div><dt>Reviewer role</dt><dd>{role}</dd></div> : null}
+                {submitted ? <div><dt>Review date</dt><dd>{submitted}</dd></div> : null}
+                <div><dt>Review status</dt><dd>{status}</dd></div>
+                {hasRating ? (
+                  <div>
+                    <dt>Rating</dt>
+                    <dd className="candidate-peer-rating">
+                      <span aria-hidden="true">
+                        {[1, 2, 3, 4, 5].map((star) => (
+                          <Star key={star} size={17} className={star <= rating ? "fill-amber-500 text-amber-500" : "text-slate-400"} />
+                        ))}
+                      </span>
+                      <strong>{rating} / 5</strong>
+                    </dd>
+                  </div>
+                ) : null}
+                {recommendation ? (
+                  <div>
+                    <dt>Recommendation</dt>
+                    <dd>
+                      <span className={/^(support|recommended)$/i.test(recommendation) ? "candidate-graded-badge" : "candidate-review-badge"}>
+                        {recommendation}
+                      </span>
+                    </dd>
+                  </div>
+                ) : null}
+              </dl>
+              {feedback ? (
+                <p className="candidate-peer-feedback"><strong>Review Feedback:</strong> {feedback}</p>
+              ) : (
+                <p className="candidate-peer-feedback candidate-peer-feedback-muted">No review feedback was included in this share.</p>
+              )}
+            </div>
+          </details>
+        );
+      })}
+    </div>
+  );
 }
 
 function numberOrNull(value: unknown) {

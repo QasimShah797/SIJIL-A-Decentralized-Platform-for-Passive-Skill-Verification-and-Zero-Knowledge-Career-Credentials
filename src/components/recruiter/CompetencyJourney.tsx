@@ -130,6 +130,45 @@ export function CompetencyJourney({
             ) : null}
           </div>
         ) : null}
+        {recordedVersions.length > 0 ? (
+          <div className="mt-4 overflow-x-auto rounded-xl border border-[#e2e8f0] bg-[#f8fafc]">
+            <table className="min-w-full text-left text-xs">
+              <caption className="sr-only">Shared credential versions for {skill}</caption>
+              <thead className="border-b border-[#e2e8f0] text-[10px] uppercase tracking-wide text-[#64748b]">
+                <tr>
+                  <th className="px-3 py-2 font-semibold">Version</th>
+                  <th className="px-3 py-2 font-semibold">Issued</th>
+                  <th className="px-3 py-2 font-semibold">Evidence</th>
+                  <th className="px-3 py-2 font-semibold">Status</th>
+                  <th className="px-3 py-2 font-semibold">Anchor</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[...recordedVersions]
+                  .sort((a, b) => a.versionNumber - b.versionNumber)
+                  .map((version) => (
+                    <tr key={version.id} className="border-b border-[#eef2f7] last:border-0">
+                      <td className="px-3 py-2 font-semibold text-[#023E8A]">v{version.versionNumber}</td>
+                      <td className="px-3 py-2 text-[#475569]">{formatJourneyWhen(version.createdAt).date}</td>
+                      <td className="px-3 py-2 capitalize text-[#475569]">{version.evidenceSource ?? "—"}</td>
+                      <td className="px-3 py-2 text-[#475569]">
+                        {version.status === "issued" ? "Issued" : "Pending validation"}
+                      </td>
+                      <td className="px-3 py-2 text-[#475569]">
+                        {version.anchorStatus === "confirmed"
+                          ? "Confirmed"
+                          : version.anchorStatus === "failed"
+                            ? "Failed"
+                            : version.anchorStatus === "unavailable"
+                              ? "Unavailable"
+                              : "Pending"}
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
       </div>
 
       {milestones.length === 0 ? (

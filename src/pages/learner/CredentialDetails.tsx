@@ -15,6 +15,7 @@ import { useCredentials } from "@/hooks/useLearnerData";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
 import { mapWalletAnchorStatus, shareShowsVerified } from "@/lib/ledger-status";
+import { displayCredentialIssuer } from "@/lib/display-credential-issuer";
 import { fetchLedgerHistory, verifyCredentialLedgerApi, type LedgerHistoryEntry, type LedgerVerifyResult } from "@/services/api/ledger.api";
 
 type RepoEvidence = {
@@ -159,7 +160,7 @@ export default function CredentialDetails() {
             <div className="min-w-0">
               <div className="text-xs opacity-70 mono truncate">{c.id}</div>
               <h2 className="text-2xl font-semibold mt-1">{c.name}</h2>
-              <div className="text-sm opacity-80 mt-1">Issued by {c.issuer}</div>
+              <div className="text-sm opacity-80 mt-1">Issued by {displayCredentialIssuer({ issuerName: c.issuer, issuerDid: c.issuerDid })}</div>
               <div className="flex flex-wrap gap-1.5 mt-3">
                 {c.type.map((t) => (
                   <span key={t} className="text-[11px] mono px-2 py-0.5 rounded bg-primary-foreground/10 border border-primary-foreground/15">{t}</span>

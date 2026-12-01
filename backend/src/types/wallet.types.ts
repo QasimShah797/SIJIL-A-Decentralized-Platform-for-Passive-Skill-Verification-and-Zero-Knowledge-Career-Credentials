@@ -192,6 +192,12 @@ export interface ShareEvidenceModes {
   peer_reviews: EvidenceShareMode;
 }
 
+export interface PeerReviewShareOptionsInput {
+  includeCount?: boolean;
+  includeFeedback?: boolean;
+  includeReviewerIdentity?: boolean;
+}
+
 export interface ShareWalletCompetencyInput {
   selectionMode: WalletShareSelectionMode;
   selectedFields: WalletShareFieldId[];
@@ -203,6 +209,8 @@ export interface ShareWalletCompetencyInput {
   shareAudience?: "all-recruiters";
   consentToAllRecruiters?: boolean;
   consentToRecruiterEvidenceDetails?: boolean;
+  /** Explicit Peer Review field consent for recruiter details shares. */
+  peerReviewShareOptions?: PeerReviewShareOptionsInput;
   competencyVersionIds?: string[];
   credentialId?: string;
 }

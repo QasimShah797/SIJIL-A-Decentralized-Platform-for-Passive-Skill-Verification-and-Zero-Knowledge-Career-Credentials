@@ -148,6 +148,21 @@ describe("public credential verification outcomes", () => {
     );
     assert.equal(result.status, "pending_anchor");
     assert.equal(result.reason, "pending_anchor");
+    assert.equal(result.checks.anchor, "pending");
+  });
+
+  it("returns failed_anchor when submission exhausted without a ledger record", async () => {
+    const result = await evaluateCredentialVerification(
+      snapshot({ anchorStatus: "failed", anchorTxId: null, anchoredAt: null }),
+      {
+        ...depsBase,
+        ledger: ledgerStub({ exists: false, hashMatches: false, status: "" }),
+      },
+    );
+    assert.equal(result.status, "pending_anchor");
+    assert.equal(result.reason, "failed_anchor");
+    assert.equal(result.checks.anchor, "failed");
+    assert.equal(credentialShowsVerified(result), false);
   });
 
   it("returns ledger_unavailable when Fabric is disabled after a local anchor", async () => {
@@ -156,6 +171,18 @@ describe("public credential verification outcomes", () => {
       ledger: ledgerStub({ exists: true, hashMatches: true, status: "active" }, false),
     });
     assert.equal(result.status, "ledger_unavailable");
+  });
+
+  it("returns ledger_unavailable when Fabric cannot be reached before anchoring", async () => {
+    const result = await evaluateCredentialVerification(
+      snapshot({ anchorStatus: "pending", anchorTxId: null, anchoredAt: null }),
+      {
+        ...depsBase,
+        ledger: ledgerStub({ exists: false, hashMatches: false, status: "" }, false),
+      },
+    );
+    assert.equal(result.status, "ledger_unavailable");
+    assert.equal(result.checks.anchor, "unavailable");
   });
 
   it("returns verified when hash, signature, and ledger all agree", async () => {

@@ -19,10 +19,13 @@ import { getEvidenceStats } from "@/lib/recruiter-evidence";
 import {
   INTERVIEW_MODE_LABELS,
   formatInterviewDateTime,
+  isUpcomingInterview,
   type ScheduledInterviewView,
 } from "@/lib/interview";
 import { daysSince } from "@/lib/sijil-data";
 import { cn } from "@/lib/utils";
+
+export { isUpcomingInterview };
 
 const SHORTLIST_KEY = "sijil.recruiterShortlist";
 
@@ -47,10 +50,6 @@ export function relativeShareTime(iso: string | null | undefined) {
   if (days <= 0) return "Today";
   if (days === 1) return "1 day ago";
   return `${days} days ago`;
-}
-
-export function isUpcomingInterview(row: ScheduledInterviewView) {
-  return row.status === "scheduled" && new Date(row.scheduledAt).getTime() >= Date.now() - 60_000;
 }
 
 function evidenceCount(candidate: CandidateView) {

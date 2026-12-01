@@ -48,6 +48,11 @@ export const shareWalletCompetencySchema = z.object({
   shareAudience: z.literal("all-recruiters").optional(),
   consentToAllRecruiters: z.boolean().optional(),
   consentToRecruiterEvidenceDetails: z.boolean().optional(),
+  peerReviewShareOptions: z.object({
+    includeCount: z.boolean().optional(),
+    includeFeedback: z.boolean().optional(),
+    includeReviewerIdentity: z.boolean().optional(),
+  }).optional(),
   competencyVersionIds: z.array(z.string().uuid()).max(20).optional(),
   credentialId: z.string().trim().min(1).max(512).optional(),
 }).superRefine((value, ctx) => {

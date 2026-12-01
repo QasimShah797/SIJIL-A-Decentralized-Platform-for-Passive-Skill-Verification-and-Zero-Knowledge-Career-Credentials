@@ -105,7 +105,9 @@ describe("version-aware credential issuance", () => {
       evidenceHashMismatch: false,
     }, { verifySignature: pair.verify, ledger: disabledLedger, now: () => new Date(NOW) });
     assert.equal(verified.checks.signature, "valid");
-    assert.equal(verified.status, "pending_anchor");
+    // Disabled ledger cannot confirm an unanchored credential — honest unavailable, not "pending".
+    assert.equal(verified.status, "ledger_unavailable");
+    assert.equal(verified.checks.anchor, "unavailable");
     const original = await evaluateCredentialVerification({
       found: true,
       credentialId: V1,

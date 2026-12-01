@@ -12,11 +12,14 @@ export type SharedCompetencyVersion = {
   id: string;
   skillName: string;
   versionNumber: number;
-  status: "pending_evidence" | "awaiting_validation" | "issued";
+  status: "pending_evidence" | "issued";
   anchorStatus: "not_requested" | "unavailable" | "confirmed" | "failed";
   createdAt: string;
   credentialId: string | null;
   hasCredential: boolean;
+  /** Category only (github | moodle | practical). Evidence bodies stay private. */
+  evidenceSource?: "github" | "moodle" | "practical";
+  previousVersionId?: string | null;
 };
 
 export function listShortlist(): Promise<{ available: boolean; entries: ShortlistEntry[] } | null> {

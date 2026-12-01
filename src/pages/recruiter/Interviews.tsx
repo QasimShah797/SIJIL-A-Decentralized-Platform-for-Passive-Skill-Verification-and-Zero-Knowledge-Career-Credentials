@@ -50,8 +50,14 @@ import {
   INTERVIEW_MODE_LABELS,
   formatInterviewDateTime,
   formatInterviewDuration,
+  interviewDisplayStatusChipTone,
+  interviewDisplayStatusLabel,
+  interviewListPhase,
   interviewMeetingHref,
+  interviewMeetingLinkPresentation,
   isInvalidMeetingUrl,
+  resolveInterviewDisplayStatus,
+  type InterviewListPhase,
   type ScheduledInterviewView,
 } from "@/lib/interview";
 import { toast } from "@/hooks/use-toast";
@@ -67,12 +73,9 @@ const TABS = [
 type FilterId = (typeof TABS)[number]["id"];
 type ModeFilter = "all" | ScheduledInterviewView["mode"];
 type DateFilter = "all" | "today" | "week" | "custom";
-type InterviewPhase = "upcoming" | "past" | "cancelled";
 
-function interviewPhase(row: ScheduledInterviewView): InterviewPhase {
-  if (row.status === "cancelled") return "cancelled";
-  if (new Date(row.scheduledAt).getTime() < Date.now() - 60_000) return "past";
-  return "upcoming";
+function interviewPhase(row: ScheduledInterviewView): InterviewListPhase {
+  return interviewListPhase(resolveInterviewDisplayStatus(row));
 }
 
 function emailLabel(status: string): string | null {
@@ -197,7 +200,7 @@ export default function RecruiterInterviews() {
       if (!needle) return true;
       return `${row.candidateName} ${row.candidateEmail} ${INTERVIEW_MODE_LABELS[row.mode]}`.toLowerCase().includes(needle);
     });
-    const rank: Record<InterviewPhase, number> = { upcoming: 0, past: 1, cancelled: 2 };
+    const rank: Record<InterviewListPhase, number> = { upcoming: 0, past: 1, cancelled: 2 };
     return rows.sort((left, right) => {
       const phaseOrder = rank[interviewPhase(left)] - rank[interviewPhase(right)];
       if (phaseOrder !== 0) return phaseOrder;
@@ -473,8 +476,10 @@ export default function RecruiterInterviews() {
               </thead>
               <tbody>
                 {visible.map((interview) => {
-                  const phase = interviewPhase(interview);
+                  const displayStatus = resolveInterviewDisplayStatus(interview);
+                  const phase = interviewListPhase(displayStatus);
                   const href = interviewMeetingHref(interview.locationOrLink);
+                  const linkPresentation = interviewMeetingLinkPresentation(displayStatus);
                   const invalidLink =
                     interview.mode === INTERVIEW_MODE.VIDEO_CALL
                     && Boolean(interview.locationOrLink.trim())
@@ -525,10 +530,8 @@ export default function RecruiterInterviews() {
                       </td>
                       <td className="px-3 py-2.5">
                         <div className="flex flex-wrap gap-1">
-                          <StatusChip
-                            tone={phase === "cancelled" ? "danger" : phase === "past" ? "neutral" : "info"}
-                          >
-                            {phase === "cancelled" ? "Cancelled" : phase === "past" ? "Past" : "Scheduled"}
+                          <StatusChip tone={interviewDisplayStatusChipTone(displayStatus)}>
+                            {interviewDisplayStatusLabel(displayStatus)}
                           </StatusChip>
                           {showEmail ? (
                             <StatusChip
@@ -547,11 +550,23 @@ export default function RecruiterInterviews() {
                       </td>
                       <td className="px-3 py-2.5">
                         <div className="flex items-center justify-end gap-1.5">
-                          {href && canManage ? (
+                          {href && linkPresentation === "join" ? (
                             <Button size="sm" variant="outline" className="h-8 rounded-lg px-2.5 text-xs" asChild>
                               <a href={href} target="_blank" rel="noreferrer">
                                 <Video className="mr-1 h-3.5 w-3.5" />
                                 Join Meeting
+                              </a>
+                            </Button>
+                          ) : null}
+                          {href && linkPresentation === "archive" ? (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-8 rounded-lg px-2.5 text-xs text-muted-foreground"
+                              asChild
+                            >
+                              <a href={href} target="_blank" rel="noreferrer">
+                                Meeting Link
                               </a>
                             </Button>
                           ) : null}
@@ -704,9 +719,14 @@ export default function RecruiterInterviews() {
                 </div>
               ) : null}
               <div className="flex flex-wrap gap-1.5">
-                <StatusChip tone={interviewPhase(detailsInterview) === "cancelled" ? "danger" : interviewPhase(detailsInterview) === "past" ? "neutral" : "info"}>
-                  {interviewPhase(detailsInterview) === "cancelled" ? "Cancelled" : interviewPhase(detailsInterview) === "past" ? "Past" : "Scheduled"}
-                </StatusChip>
+                {(() => {
+                  const detailsStatus = resolveInterviewDisplayStatus(detailsInterview);
+                  return (
+                    <StatusChip tone={interviewDisplayStatusChipTone(detailsStatus)}>
+                      {interviewDisplayStatusLabel(detailsStatus)}
+                    </StatusChip>
+                  );
+                })()}
                 {emailLabel(detailsInterview.emailStatus) ? (
                   <StatusChip
                     tone={
@@ -725,11 +745,28 @@ export default function RecruiterInterviews() {
           ) : null}
           <DialogFooter className="gap-2 sm:gap-0">
             {detailsInterview && interviewMeetingHref(detailsInterview.locationOrLink) ? (
-              <Button variant="outline" className="rounded-lg" asChild>
-                <a href={interviewMeetingHref(detailsInterview.locationOrLink)!} target="_blank" rel="noreferrer">
-                  Join Meeting
-                </a>
-              </Button>
+              (() => {
+                const detailsStatus = resolveInterviewDisplayStatus(detailsInterview);
+                const presentation = interviewMeetingLinkPresentation(detailsStatus);
+                const href = interviewMeetingHref(detailsInterview.locationOrLink)!;
+                if (presentation === "hide") return null;
+                if (presentation === "archive") {
+                  return (
+                    <Button variant="ghost" className="rounded-lg text-muted-foreground" asChild>
+                      <a href={href} target="_blank" rel="noreferrer">
+                        Meeting Link
+                      </a>
+                    </Button>
+                  );
+                }
+                return (
+                  <Button variant="outline" className="rounded-lg" asChild>
+                    <a href={href} target="_blank" rel="noreferrer">
+                      Join Meeting
+                    </a>
+                  </Button>
+                );
+              })()
             ) : null}
             {detailsInterview
               && interviewPhase(detailsInterview) === "upcoming"

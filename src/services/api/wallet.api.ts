@@ -137,6 +137,11 @@ export async function shareWalletCompetencyApi(input: {
   shareAudience?: "all-recruiters";
   consentToAllRecruiters?: boolean;
   consentToRecruiterEvidenceDetails?: boolean;
+  peerReviewShareOptions?: {
+    includeCount?: boolean;
+    includeFeedback?: boolean;
+    includeReviewerIdentity?: boolean;
+  };
   competencyVersionIds?: string[];
   credentialId?: string;
 }): Promise<ShareWalletCompetencyResult> {
@@ -157,6 +162,7 @@ export async function shareWalletCompetencyApi(input: {
         shareAudience: input.shareAudience,
         consentToAllRecruiters: input.consentToAllRecruiters,
         consentToRecruiterEvidenceDetails: input.consentToRecruiterEvidenceDetails,
+        peerReviewShareOptions: input.peerReviewShareOptions,
         competencyVersionIds: input.competencyVersionIds,
         credentialId: input.credentialId,
       }),

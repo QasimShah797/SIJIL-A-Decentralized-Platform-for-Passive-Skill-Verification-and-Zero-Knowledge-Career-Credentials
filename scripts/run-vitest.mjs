@@ -17,8 +17,12 @@ const args = process.argv.slice(2);
 if (!args.includes("--root")) {
   args.push("--root", projectRoot);
 }
+if (!args.includes("--config")) {
+  args.push("--config", path.join(projectRoot, "vitest.config.ts"));
+}
 
 const result = spawnSync(process.execPath, [realEntry, ...args], {
+  // Vitest binary lives in the realpath'd package; keep cwd there to avoid dual Vitest copies.
   cwd: realPackageRoot,
   stdio: "inherit",
   env: process.env,

@@ -2,6 +2,7 @@
  * Lazy Fabric ledger singleton wired from env. Import this from server/health, not from unit tests.
  */
 import { env } from "../config/env";
+import { resolveFabricFsPath } from "../utils/fabric-paths";
 import { createLedgerService, type LedgerServiceConfig } from "./ledger.service";
 import type { LedgerPort } from "./ledger.types";
 
@@ -27,9 +28,10 @@ function fabricEnabledConfig(): LedgerServiceConfig | null {
     channel: env.FABRIC_CHANNEL,
     chaincode: env.FABRIC_CHAINCODE,
     contractName: env.FABRIC_CONTRACT_NAME,
-    certPath: env.FABRIC_CERT_PATH,
-    keyPath: env.FABRIC_KEY_PATH,
-    tlsCertPath: env.FABRIC_TLS_CERT_PATH,
+    // Windows Node cannot open WSL `/home/...` paths; resolve to \\wsl$\Ubuntu\...
+    certPath: resolveFabricFsPath(env.FABRIC_CERT_PATH),
+    keyPath: resolveFabricFsPath(env.FABRIC_KEY_PATH),
+    tlsCertPath: resolveFabricFsPath(env.FABRIC_TLS_CERT_PATH),
     tlsOverrideHost: env.FABRIC_TLS_OVERRIDE_HOST,
   };
 }

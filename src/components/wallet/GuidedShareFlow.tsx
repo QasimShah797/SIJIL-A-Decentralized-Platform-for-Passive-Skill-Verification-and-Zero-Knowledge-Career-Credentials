@@ -30,13 +30,16 @@ import {
   type EvidenceShareAvailability,
 } from "@/lib/evidence-share-availability";
 import {
+  DEFAULT_PEER_REVIEW_SHARE_OPTIONS,
   DEFAULT_PUBLIC_FIELDS,
   DEFAULT_RECRUITER_FIELDS,
   PublicLinkDisclosure,
   RecruiterShareDisclosure,
   type EvidenceModes,
   type EvidenceShareAvailability as UiEvidenceAvailability,
+  type PeerReviewShareOptions,
 } from "./ShareDisclosureScreens";
+import { displayCredentialIssuer } from "@/lib/display-credential-issuer";
 import "./share-achievement-choice.css";
 
 export type GuidedShareCredential = {
@@ -88,6 +91,7 @@ export function GuidedShareFlow({
     credentialIds: string[];
     selectedFields: string[];
     evidenceModesByCredential: Record<string, EvidenceModes>;
+    peerReviewShareOptions: PeerReviewShareOptions;
   }) => Promise<void>;
   onCreatePublicLink?: (input: {
     credentialId: string;
@@ -110,6 +114,9 @@ export function GuidedShareFlow({
   const [publicEvidence, setPublicEvidence] = useState<PublicEvidenceCategory[]>([]);
   const [reviewId, setReviewId] = useState<string | null>(null);
   const [recruiterModes, setRecruiterModes] = useState<Record<string, EvidenceModes>>({});
+  const [peerReviewShareOptions, setPeerReviewShareOptions] = useState<PeerReviewShareOptions>(
+    DEFAULT_PEER_REVIEW_SHARE_OPTIONS,
+  );
   const [expiresInDays, setExpiresInDays] = useState<(typeof SHARE_EXPIRY_DAYS)[number]>(7);
   const [accessCodeOn, setAccessCodeOn] = useState(false);
   const [working, setWorking] = useState(false);
@@ -178,6 +185,7 @@ export function GuidedShareFlow({
     setSelectedIds(new Set());
     setReviewId(null);
     setRecruiterModes({});
+    setPeerReviewShareOptions(DEFAULT_PEER_REVIEW_SHARE_OPTIONS);
     setSelectedFields([...DEFAULT_RECRUITER_FIELDS]);
     setPublicEvidence([]);
     setExpiresInDays(7);
@@ -230,6 +238,7 @@ export function GuidedShareFlow({
         credentialIds: selected.map((credential) => credential.id),
         selectedFields,
         evidenceModesByCredential: Object.fromEntries(selected.map((credential) => [credential.id, recruiterModesFor(credential)])),
+        peerReviewShareOptions,
       });
       setStep("done");
     } catch (shareError) {
@@ -411,7 +420,7 @@ export function GuidedShareFlow({
                           <span className="sac-art" aria-hidden="true"><CodeXml className="size-7" /></span>
                           <span className="min-w-0 break-words">
                             <span className="block font-bold text-slate-900">{credential.title}</span>
-                            <span className="block text-sm text-slate-600">Issued by {credential.issuer || "SIJIL"}</span>
+                            <span className="block text-sm text-slate-600">Issued by {displayCredentialIssuer({ issuerName: credential.issuer })}</span>
                             <span className={verified
                               ? "mt-1.5 inline-flex items-center gap-1 rounded-lg bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-900"
                               : "mt-1.5 inline-flex rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-700"}>
@@ -457,6 +466,8 @@ export function GuidedShareFlow({
           onChangeFields={setSelectedFields}
           evidenceModes={recruiterModesFor(activeCredential)}
           onChangeEvidenceModes={(next) => setRecruiterModes((current) => ({ ...current, [activeCredential.id]: next }))}
+          peerReviewShareOptions={peerReviewShareOptions}
+          onChangePeerReviewShareOptions={setPeerReviewShareOptions}
           evidenceAvailability={activeCredential.evidenceAvailability}
           evidencePreview={activeCredential.recruiterEvidencePreview}
           evidenceStatus={evidenceStatus}

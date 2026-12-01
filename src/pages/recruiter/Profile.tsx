@@ -17,6 +17,7 @@ import {
   User,
   X,
 } from "lucide-react";
+import { DeleteAccountProfileSection } from "@/components/auth/AccountSettings";
 import { RecruiterWorkspaceShell } from "@/components/sijil/RecruiterWorkspaceShell";
 import { Field } from "@/components/sijil/Field";
 import { PageSkeleton } from "@/components/sijil/SkeletonLoader";
@@ -593,6 +594,8 @@ export default function RecruiterProfile() {
                 )}
               </div>
             </div>
+
+            <DeleteAccountProfileSection role="recruiter" />
             </div>
           </div>
     </RecruiterWorkspaceShell>

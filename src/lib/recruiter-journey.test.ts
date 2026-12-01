@@ -43,6 +43,20 @@ describe("buildSkillJourneyTimeline", () => {
           createdAt: "2026-04-01T00:00:00.000Z",
           credentialId: "cred-1",
           hasCredential: true,
+          evidenceSource: "github",
+          previousVersionId: null,
+        },
+        {
+          id: "ver-2",
+          skillName: "TypeScript",
+          versionNumber: 2,
+          status: "issued",
+          anchorStatus: "failed",
+          createdAt: "2026-05-01T00:00:00.000Z",
+          credentialId: "cred-2",
+          hasCredential: true,
+          evidenceSource: "practical",
+          previousVersionId: "ver-1",
         },
       ],
       disclosedPayload: {
@@ -61,12 +75,15 @@ describe("buildSkillJourneyTimeline", () => {
       },
     });
 
-    expect(timeline.map((item) => item.kind)).toEqual(["assessment", "credential", "version"]);
+    expect(timeline.map((item) => item.kind)).toEqual(["assessment", "credential", "version", "version"]);
     expect(timeline[0].title).toContain("Attempt 1 of 1");
     expect(timeline[0].scoreLabel).toBe("88%");
     expect(timeline[0].verification).toBe("Shared");
     expect(timeline[0].detail).not.toMatch(/pass|fail/i);
     expect(timeline[2].verification).toBe("Verified");
+    expect(timeline[2].detail).toMatch(/GitHub evidence/i);
+    expect(timeline[3].verification).toBe("Not verified");
+    expect(timeline[3].detail).toMatch(/anchor failed/i);
   });
 
   it("lists every practical retry with score and timing", () => {

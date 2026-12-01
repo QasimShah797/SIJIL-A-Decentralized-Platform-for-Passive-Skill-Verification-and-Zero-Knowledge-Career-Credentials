@@ -223,4 +223,69 @@ describe("recruiter compare privacy", () => {
     }]);
     expect(pruned).toEqual([]);
   });
+
+  it("shows longitudinal version history and honest mixed anchors for Compare", () => {
+    const withHistory: CompareCandidateBundle = {
+      ...bundle("a", "Ada", [share({
+        skill: "Java",
+        title: "Java",
+        disclosedPayload: {
+          competency: { competencyId: "c2", name: "Java" },
+          skills: [{ competencyId: "c2", name: "Java", primary: true }],
+          evidenceModes: {},
+          evidence: {},
+        },
+        selectedFields: [],
+      })]),
+      versionsAvailable: true,
+      versions: [
+        {
+          id: "v1",
+          skillName: "Java",
+          versionNumber: 1,
+          status: "issued",
+          anchorStatus: "confirmed",
+          createdAt: "2026-01-01T00:00:00.000Z",
+          credentialId: "cred-v1",
+          hasCredential: true,
+          evidenceSource: "github",
+          previousVersionId: null,
+        },
+        {
+          id: "v2",
+          skillName: "Java",
+          versionNumber: 2,
+          status: "issued",
+          anchorStatus: "failed",
+          createdAt: "2026-02-01T00:00:00.000Z",
+          credentialId: "cred-v2",
+          hasCredential: true,
+          evidenceSource: "practical",
+          previousVersionId: "v1",
+        },
+      ],
+    };
+    const unavailable: CompareCandidateBundle = {
+      ...bundle("b", "Grace", []),
+      versionsAvailable: false,
+      versions: [],
+    };
+
+    const sections = buildCompareSections([withHistory, unavailable]);
+    const java = sections.find((section) => section.id === "competency:java");
+    const first = java?.rows.find((row) => row.id === "java:growth-first");
+    const latest = java?.rows.find((row) => row.id === "java:growth-latest");
+    const history = java?.rows.find((row) => row.id === "java:growth-evidence");
+    const anchors = java?.rows.find((row) => row.id === "java:growth-anchors");
+
+    expect(first?.cells[0].label).toBe("v1");
+    expect(latest?.cells[0].label).toBe("v2");
+    expect(history?.cells[0].label).toBe("2 versions");
+    expect(history?.cells[0].detail).toMatch(/github|practical/i);
+    expect(anchors?.cells[0].label).toMatch(/confirmed/i);
+    expect(anchors?.cells[0].label).toMatch(/failed/i);
+    // Peer without a Java share must not look like "0 versions".
+    expect(first?.cells[1].label).not.toMatch(/^0/);
+    expect(["unavailable", "dash", "not_disclosed"]).toContain(first?.cells[1].kind);
+  });
 });

@@ -147,7 +147,7 @@ describe("evidence share availability", () => {
         moodle_assignment_id: 1, grader_id: 7, feedback_source: "mod_assign_get_grades",
         reviewed_at: gradedAt, feedback_text: "Feedback fixture",
       }],
-      peerReviews: [imported, { ...imported, status: "pending" }, { ...imported, learner_user_id: "other" }],
+      peerReviews: [imported, { ...imported, status: "draft", comment: "" }, { ...imported, learner_user_id: "other" }],
     });
     const modes = sanitizeEvidenceModesForRecord({ lms_evidence: "details", peer_reviews: "details" }, record);
     const details = buildRecruiterEvidenceDetails(record, modes, true);
@@ -177,6 +177,131 @@ describe("evidence share availability", () => {
     assert.deepEqual(summarizePeerDetails(record), {
       reviewCount: 1, feedbackShared: false, summary: "Peer reviews on file",
     });
+  });
+
+  it("includes eligible SIJIL peer reviews in the recruiter snapshot", () => {
+    const gradedAt = "2026-11-20T12:00:00Z";
+    const sijil = {
+      learner_user_id: "u1", skill_id: "c1", context_status: "Context Verified",
+      contributor_verification: "Contributor Verified", status: "completed", source: "SIJIL",
+      origin: "SIJIL", imported: false, reviewer_name: "Sam Mentor", project_name: "Java Capstone",
+      reviewed_at: gradedAt, comment: "Clear ownership of the module.", rating: 5,
+      recommendation: "support",
+    };
+    const draft = { ...sijil, status: "draft", reviewer_name: "Draft Peer", comment: "" };
+    const record = recordFor("Java", { peerReviews: [sijil, draft] });
+    const modes = sanitizeEvidenceModesForRecord({ peer_reviews: "details" }, record);
+    const details = buildRecruiterEvidenceDetails(record, modes, true);
+    assert.equal(details.reviews?.length, 1);
+    assert.equal(details.reviews?.[0]?.source, "SIJIL Peer Review");
+    assert.equal(details.reviews?.[0]?.reviewer, "Sam Mentor");
+    assert.equal(details.reviews?.[0]?.feedback, "Clear ownership of the module.");
+    assert.equal(details.reviews?.[0]?.rating, 5);
+    assert.equal(details.reviews?.[0]?.status, "Completed");
+  });
+
+  it("shares Qasim-style GitHub + two Moodle reviews including stale lastAttempt.submission=new", () => {
+    const gradedAt = "2026-11-05T21:45:06.000Z";
+    const gradedAt2 = "2026-11-24T15:42:59.000Z";
+    const pendingAt = "2026-12-01T17:46:13.552Z";
+    const pending = {
+      id: "4186006a-41ed-40d4-95d0-5426fac3535f",
+      learner_user_id: "u1", skill_id: "c1", context_status: "Context Pending",
+      contributor_verification: "Contributor Pending Verification", status: "pending", source: "GitHub",
+      origin: "SIJIL", imported: false, reviewer_name: "aaizaislammm", reviewer_role: "Project Collaborator",
+      project_name: "Course-Registration-System",
+      reviewed_at: pendingAt, comment: "Good", rating: "4", recommendation: "support",
+    };
+    const record = recordFor("Java", {
+      lms: {
+        ...emptyPackage().lms,
+        courses: [{ moodle_course_id: 2, fullname: "Java", moodle_site_url: "https://sijil-lms.duckdns.org" }],
+        assignments: [{
+          moodle_assignment_id: 1, moodle_course_id: 2, moodle_site_url: "https://sijil-lms.duckdns.org",
+          name: "Java Programming Fundamentals",
+          submission_status: "Graded", grade: 85, grade_max: 100, grade_released: true,
+          graded_at: gradedAt, synced_at: gradedAt, feedback: "Good Understanding", raw: {},
+        }, {
+          moodle_assignment_id: 2, moodle_course_id: 2, moodle_site_url: "https://sijil-lms.duckdns.org",
+          name: "Java Programming Assignment: Smart ATM Banking System",
+          submission_status: "Graded", grade: 96, grade_max: 100, grade_released: true,
+          graded_at: gradedAt2, synced_at: gradedAt2,
+          feedback: "Excellent work! You have successfully implemented all the required functionalities of the Smart ATM Banking System.",
+          raw: { lastAttempt: { submission: { status: "new" }, graded: true, gradingstatus: "graded" } },
+        }],
+        grades: [],
+      },
+      teacherFeedback: [{
+        moodle_assignment_id: 1, grader_id: null, feedback_text: "Good Understanding",
+        reviewed_at: gradedAt, feedback_source: "mod_assign_get_submission_status.lastattempt.feedbackplugins",
+      }, {
+        moodle_assignment_id: 2, grader_id: null,
+        feedback_text: "Excellent work! You have successfully implemented all the required functionalities of the Smart ATM Banking System.",
+        reviewed_at: gradedAt2, feedback_source: "mod_assign_get_submission_status.lastattempt.feedbackplugins",
+      }],
+      github: { repos: [], activities: [], evidenceRecords: [], reviews: [pending] },
+      peerReviews: [pending],
+    });
+    const modes = sanitizeEvidenceModesForRecord({ lms_evidence: "details", peer_reviews: "details" }, record);
+    const details = buildRecruiterEvidenceDetails(record, modes, true, {
+      includeCount: true, includeFeedback: true, includeReviewerIdentity: true,
+    });
+    assert.equal(details.reviews?.length, 3);
+    assert.deepEqual(details.reviews?.map((row) => row.source), [
+      "Moodle Teacher", "Moodle Teacher", "GitHub Contributor",
+    ]);
+    assert.equal(details.reviews?.[0]?.feedback, "Good Understanding");
+    assert.match(details.reviews?.[1]?.feedback ?? "", /Smart ATM Banking System/);
+    assert.equal(details.reviews?.[2]?.reviewer, "aaizaislammm");
+    assert.equal(details.reviews?.[2]?.role, "Project Collaborator");
+    assert.equal(details.reviews?.[2]?.feedback, "Good");
+    assert.equal(details.reviews?.[2]?.rating, 4);
+
+    const summaryOnly = buildRecruiterEvidenceDetails(record, modes, true, {
+      includeCount: true, includeFeedback: false, includeReviewerIdentity: false,
+    });
+    assert.equal(summaryOnly.reviews, undefined);
+  });
+
+  it("can share peer review feedback without reviewer identity", () => {
+    const gradedAt = "2026-11-20T12:00:00Z";
+    const sijil = {
+      learner_user_id: "u1", skill_id: "c1", context_status: "Context Verified",
+      contributor_verification: "Contributor Verified", status: "completed", source: "SIJIL",
+      origin: "SIJIL", imported: false, reviewer_name: "Sam Mentor", project_name: "Java Capstone",
+      reviewed_at: gradedAt, comment: "Clear ownership of the module.", rating: 4,
+      recommendation: "support",
+    };
+    const record = recordFor("Java", { peerReviews: [sijil] });
+    const modes = sanitizeEvidenceModesForRecord({ peer_reviews: "details" }, record);
+    const details = buildRecruiterEvidenceDetails(record, modes, true, {
+      includeCount: true, includeFeedback: true, includeReviewerIdentity: false,
+    });
+    assert.equal(details.reviews?.length, 1);
+    assert.equal(details.reviews?.[0]?.reviewer, "");
+    assert.equal(details.reviews?.[0]?.feedback, "Clear ownership of the module.");
+    assert.equal(details.reviews?.[0]?.rating, 4);
+  });
+
+  it("keeps summary-only peer shares without review rows when feedback is not consented", () => {
+    const gradedAt = "2026-11-20T12:00:00Z";
+    const sijil = {
+      learner_user_id: "u1", skill_id: "c1", context_status: "Context Verified",
+      contributor_verification: "Contributor Verified", status: "completed", source: "SIJIL",
+      origin: "SIJIL", imported: false, reviewer_name: "Sam Mentor", project_name: "Java Capstone",
+      reviewed_at: gradedAt, comment: "Clear ownership of the module.", rating: 5,
+      recommendation: "support",
+    };
+    const record = recordFor("Java", { peerReviews: [sijil] });
+    const modes = sanitizeEvidenceModesForRecord({ peer_reviews: "details" }, record);
+    const details = buildRecruiterEvidenceDetails(record, modes, true, {
+      includeCount: true, includeFeedback: false, includeReviewerIdentity: false,
+    });
+    assert.equal(details.reviews, undefined);
+    assert.equal(recruiterEvidenceForPresentation({
+      recruiterEvidenceDetails: details,
+      evidenceModes: modes,
+    }, "c1", ["peer_reviews"])?.reviews.length ?? 0, 0);
   });
 
   it("marks Typescript without Moodle/Peer as absent", () => {

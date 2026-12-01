@@ -1,7 +1,8 @@
-﻿import { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Award, Box, CalendarDays, CheckCircle2, ChevronDown, CodeXml, Copy, Landmark, Layers, Link2, ShieldCheck, Signature, UserRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { extractDisclosedCredentialIdentity, mapSsiCredentialVerifyToUiState, mapVerifyApiError } from "@/lib/recruiter-ssi-verify";
+import { displayCredentialIssuer } from "@/lib/display-credential-issuer";
 import { verifyCredentialApi, type VerifyCredentialResult } from "@/services/api/recruiter.api";
 import { displayRecruiterSkillName, type RecruiterSkillCard } from "./RecruiterSkillEvidence";
 
@@ -21,6 +22,33 @@ function Badge({ text, positive = false }: { text: string; positive?: boolean })
   );
 }
 
+/** Honest recruiter-facing blockchain labels — never invent confirmation. */
+export function presentBlockchainAnchor(
+  anchorCheck: string | null | undefined,
+  anchorTxId?: string | null,
+): { label: string; badge: string; positive: boolean } {
+  switch (anchorCheck) {
+    case "match":
+      return { label: "Confirmed on ledger", badge: "Confirmed", positive: true };
+    case "pending":
+      return {
+        label: anchorTxId ? "Pending confirmation" : "Not submitted",
+        badge: anchorTxId ? "Pending confirmation" : "Not submitted",
+        positive: false,
+      };
+    case "failed":
+      return { label: "Anchor submission failed", badge: "Failed", positive: false };
+    case "missing":
+      return { label: "Not found on ledger", badge: "Not submitted", positive: false };
+    case "hash_mismatch":
+      return { label: "Anchor mismatch", badge: "Failed", positive: false };
+    case "unavailable":
+      return { label: "Blockchain unavailable", badge: "Blockchain unavailable", positive: false };
+    default:
+      return { label: "Anchor status unavailable", badge: "Unconfirmed", positive: false };
+  }
+}
+
 export function CandidateCredentials({ cards }: { cards: RecruiterSkillCard[] }) {
   const [activeId, setActiveId] = useState(cards[0]?.id);
   const card = cards.find((item) => item.id === activeId) ?? cards[0];
@@ -36,15 +64,17 @@ function CredentialDetails({ card, cards, onSelect }: {
   const [result, setResult] = useState<VerifyCredentialResult | null>(null);
   const [status, setStatus] = useState("Checking credential");
   const [copyStatus, setCopyStatus] = useState("");
-  const { issuedAt, did } = extractDisclosedCredentialIdentity(card.payload, card.credentialId);
+  const { issuer, issuedAt, did } = extractDisclosedCredentialIdentity(card.payload, card.credentialId);
+  const issuerLabel = issuer
+    ?? displayCredentialIssuer({ issuerName: null, issuerDid: null });
   const skill = displayRecruiterSkillName(card.name);
   const checks = result?.checks;
   const verified = mapSsiCredentialVerifyToUiState(result) === "verified" && checks?.signature === "valid" && checks.document === "valid";
   const signatureValid = checks?.signature === "valid";
   const documentValid = checks?.document === "valid";
-  const anchored = checks?.anchor === "match";
-  const anchorLabel = anchored ? "Anchored" : checks?.anchor === "pending" ? "Anchor pending"
-    : checks?.anchor === "missing" ? "Not anchored" : checks?.anchor === "hash_mismatch" ? "Anchor mismatch" : "Anchor status unavailable";
+  const anchorPresentation = presentBlockchainAnchor(checks?.anchor, result?.anchorTxId);
+  const anchored = anchorPresentation.positive;
+  const anchorLabel = anchorPresentation.label;
   const didBound = Boolean(did && (verified || result?.status === "pending_anchor") && checks?.holder === "bound");
   const verificationLabel = verified ? "Credential Verified" : status;
 
@@ -86,14 +116,20 @@ function CredentialDetails({ card, cards, onSelect }: {
 
   const metadata = [
     { label: "Skill", text: skill, icon: Layers },
-    { label: "Issuer", text: "SIJIL", icon: Landmark },
+    { label: "Issuer", text: issuerLabel, icon: Landmark },
     { label: "Issued on", text: dateLabel(issuedAt) ?? "Not disclosed", icon: CalendarDays },
   ];
   const rows = [
     { label: "Decentralized ID (DID)", value: didDisplay, badge: didBound ? "Bound" : did ? "Shared" : "Private", positive: didBound, icon: Link2 },
     { label: "Digital Signature", value: signatureValid ? "Issuer signature verified" : checks?.signature === "invalid" ? "Invalid signature" : "Unavailable", badge: signatureValid ? "Valid" : "Unavailable", positive: signatureValid, icon: Signature },
     { label: "Credential Proof", value: documentValid && signatureValid ? "Signed document verified" : "Verification unavailable", badge: documentValid && signatureValid ? "Verified" : "Unavailable", positive: documentValid && signatureValid, icon: Award },
-    { label: "Blockchain Anchor", value: anchorLabel, badge: anchored ? "Confirmed" : "Unconfirmed", positive: anchored, icon: Box },
+    {
+      label: "Blockchain Anchor",
+      value: anchorLabel,
+      badge: anchorPresentation.badge,
+      positive: anchorPresentation.positive,
+      icon: Box,
+    },
   ];
 
   return (
@@ -114,7 +150,7 @@ function CredentialDetails({ card, cards, onSelect }: {
             <span className="candidate-evidence-icon"><CodeXml className="size-6" aria-hidden="true" /></span>
             <div className="min-w-0 flex-1">
               <h3 className="break-words font-bold text-sijil-blue">{skill} Credential</h3>
-              <p className="text-xs text-slate-600">{["Issued by SIJIL", dateLabel(card.createdAt) && "Shared on " + dateLabel(card.createdAt)].filter(Boolean).join(" · ")}</p>
+              <p className="text-xs text-slate-600">{[`Issued by ${issuerLabel}`, dateLabel(card.createdAt) && "Shared on " + dateLabel(card.createdAt)].filter(Boolean).join(" · ")}</p>
             </div>
             <Badge text={verified ? "Verified" : status} positive={verified} />
             <ChevronDown className="size-4 shrink-0 text-sijil-blue group-open:rotate-180" aria-hidden="true" />

@@ -5,6 +5,7 @@
 import path from "node:path";
 import dotenv from "dotenv";
 import { z } from "zod";
+import { fabricIdentityFilesExist } from "../utils/fabric-paths";
 import { productionOriginProblems } from "./production-origins";
 
 dotenv.config({ path: path.resolve(process.cwd(), ".env") });
@@ -145,6 +146,22 @@ if (parsed.data.FABRIC_ENABLED) {
       "FABRIC_ENABLED refuses the Org1 Admin certificate. Enroll the sijil-app identity (fabric/scripts/enroll-app-identity.sh) and point FABRIC_CERT_PATH and FABRIC_KEY_PATH at that user. FABRIC_ALLOW_ADMIN_IDENTITY=true is break-glass only.",
     );
     process.exit(1);
+  }
+  // Soft warning only: path resolution for WSL happens in ledger.factory at connect time.
+  const identityCheck = fabricIdentityFilesExist({
+    certPath: parsed.data.FABRIC_CERT_PATH ?? "",
+    keyPath: parsed.data.FABRIC_KEY_PATH ?? "",
+    tlsCertPath: parsed.data.FABRIC_TLS_CERT_PATH ?? "",
+  });
+  if (!identityCheck.ok) {
+    console.warn(
+      JSON.stringify({
+        level: "warn",
+        event: "fabric_identity_files_missing",
+        missing: identityCheck.missing,
+        hint: "FABRIC_*_PATH must resolve on this host (use WSL /home paths or \\\\wsl$\\Ubuntu\\... on Windows).",
+      }),
+    );
   }
 }
 

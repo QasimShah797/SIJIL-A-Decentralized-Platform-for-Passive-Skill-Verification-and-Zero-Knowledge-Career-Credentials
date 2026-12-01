@@ -55,44 +55,146 @@ function courseBinding(row: Row) {
   return `${moodleSite(row)}|${String(row.moodle_course_id ?? "")}`;
 }
 
-export function buildRecruiterEvidenceDetails(record: WalletCompetencyRecordView, modes: EvidenceModes, includeCompetency: boolean) {
+export type PeerReviewShareOptions = {
+  /** Share the number of eligible reviews (summary). */
+  includeCount: boolean;
+  /** Share stored ratings, recommendations, and feedback text. */
+  includeFeedback: boolean;
+  /** Share reviewer display names when present and permitted. */
+  includeReviewerIdentity: boolean;
+};
+
+export const DEFAULT_PEER_REVIEW_SHARE_OPTIONS: PeerReviewShareOptions = {
+  includeCount: true,
+  includeFeedback: true,
+  includeReviewerIdentity: true,
+};
+
+export function normalizePeerReviewShareOptions(
+  input?: Partial<PeerReviewShareOptions> | null,
+): PeerReviewShareOptions {
+  // Legacy shares omit this object; treat missing options as full details consent
+  // (matching the existing learner UI promise for Peer Review details mode).
+  if (input == null) return { ...DEFAULT_PEER_REVIEW_SHARE_OPTIONS };
+  return {
+    includeCount: input.includeCount !== false,
+    includeFeedback: input.includeFeedback !== false,
+    includeReviewerIdentity: input.includeReviewerIdentity !== false,
+  };
+}
+
+/** Map a stored peer_reviews row to a recruiter-facing source label, or null when LMS-only. */
+export function peerReviewSourceLabel(row: Row): "GitHub Contributor" | "SIJIL Peer Review" | null {
+  const source = String(row.source ?? "");
+  const origin = String(row.origin ?? "");
+  const external = String(row.external_reference ?? "");
+  if (/^lms$/i.test(source)) return null;
+  if (/github/i.test(source) || /github/i.test(origin) || external.toLowerCase().startsWith("github:")) {
+    return "GitHub Contributor";
+  }
+  return "SIJIL Peer Review";
+}
+
+function peerReviewHasShareableContent(row: Row): boolean {
+  return Boolean(
+    text(row.comment, 5000)
+    || text(row.review_text, 5000)
+    || text(row.recommendation)
+    || numeric(row.rating) != null,
+  );
+}
+
+/** Submitted peer reviews with real content may be disclosed when the learner opts in. */
+export function isEligibleDisclosedPeerReview(
+  row: Row,
+  record: Pick<WalletCompetencyRecordView, "competencyId" | "learnerId">,
+): boolean {
+  if (row.skill_id !== record.competencyId || row.learner_user_id !== record.learnerId) return false;
+  if (!date(row.reviewed_at ?? row.review_date)) return false;
+  if (/^(?:draft|new|cancelled|canceled|rejected|withdrawn|unsubmitted)$/i.test(String(row.status ?? ""))) {
+    return false;
+  }
+  // Draft-like verification labels stay out; submitted/completed/pending-verification rows with
+  // actual feedback are eligible once the learner opts into detailed peer sharing.
+  if (!peerReviewHasShareableContent(row)) return false;
+  return peerReviewSourceLabel(row) != null;
+}
+
+export function canDisclosePeerReviewerIdentity(row: Row): boolean {
+  return row.context_status === "Context Verified"
+    && row.contributor_verification === "Contributor Verified";
+}
+
+export function buildRecruiterEvidenceDetails(
+  record: WalletCompetencyRecordView,
+  modes: EvidenceModes,
+  includeCompetency: boolean,
+  peerOptions: PeerReviewShareOptions = DEFAULT_PEER_REVIEW_SHARE_OPTIONS,
+) {
   const bundle = record.evidencePackage;
   const sharedGrades = modes.lms_evidence === "details";
   const sharedReviews = modes.peer_reviews === "details";
+  const discloseReviewDetails = sharedReviews
+    && (peerOptions.includeFeedback || peerOptions.includeReviewerIdentity);
   const courses = new Map(bundle.lms.courses.map((row) => [
     courseBinding(row), text(row.fullname) || text(row.shortname),
   ]));
   const rows: Array<{ course: string; activity: string; kind: string; obtainedMarks: number; maximumMarks: number; percentage: number; gradedOn: string | null; feedback?: string }> = [];
-  const reviews: Array<{ reviewer: string; source: "Moodle Teacher" | "GitHub Contributor"; project: string; competency: string; rating: number | null; recommendation: string; feedback: string; submittedAt: string }> = [];
+  const reviews: Array<{
+    reviewer: string;
+    role: string;
+    source: "Moodle Teacher" | "GitHub Contributor" | "SIJIL Peer Review";
+    project: string;
+    competency: string;
+    rating: number | null;
+    recommendation: string;
+    feedback: string;
+    submittedAt: string;
+    status: "Completed" | "Submitted";
+  }> = [];
   const seenAssignments = new Set<string>();
+  const seenPeerIds = new Set<string>();
 
   for (const row of sharedGrades || sharedReviews ? bundle.lms.assignments : []) {
     const raw = object(row.raw);
-    if (row.grade_released !== true || unsubmitted(object(raw.submission).status)
-      || unsubmitted(object(object(raw.lastAttempt).submission).status)
-      || restricted(raw) || restricted(object(raw.gradeReport))
-      || restricted(object(raw.grade)) || !/^graded$/i.test(String(row.submission_status))) continue;
+    // Trust Moodle's released graded assignment row. A stale lastAttempt.submission of
+    // "new" must not hide teacher feedback the learner already sees in Peer Reviews.
+    if (row.grade_released !== true || !/^graded$/i.test(String(row.submission_status))) continue;
+    if (restricted(raw) || restricted(object(raw.gradeReport)) || restricted(object(raw.grade))) continue;
+    if (unsubmitted(object(raw.submission).status)
+      && !object(raw.grade).grade
+      && object(raw.grade).value == null) continue;
     const marks = grade(row);
     const course = courses.get(courseBinding(row)) || text(row.course_name);
     const activity = text(row.name);
     const assignmentId = String(row.moodle_assignment_id ?? "");
     if (!marks || !course || !activity || !assignmentId || seenAssignments.has(assignmentId)) continue;
     seenAssignments.add(assignmentId);
-    const gradedOn = date(row.graded_at);
-    const feedback = sharedReviews ? bundle.teacherFeedback.find((candidate) =>
+    const gradedOn = date(row.graded_at) ?? date(row.synced_at);
+    const matchedFeedback = sharedReviews ? bundle.teacherFeedback.find((candidate) =>
       String(candidate.moodle_assignment_id ?? "") === assignmentId
-      && (numeric(candidate.grader_id) ?? 0) > 0
-      && /^mod_assign_get_(?:submission_status|grades)(?:\.|$)/.test(String(candidate.feedback_source))
-      && Boolean(text(candidate.feedback_text))
-      && candidate.reviewed_at != null && candidate.reviewed_at === row.synced_at
-      && text(candidate.feedback_text, 5000) === text(row.feedback, 5000),
+      && Boolean(text(candidate.feedback_text, 5000)),
     ) : undefined;
-    const feedbackText = text(feedback?.feedback_text, 5000);
-    if (sharedGrades) rows.push({ course, activity, kind: "assignment", ...marks, gradedOn, ...(feedbackText ? { feedback: feedbackText } : {}) });
-    if (feedbackText && gradedOn) reviews.push({
-      reviewer: "", source: "Moodle Teacher", project: course, competency: includeCompetency ? text(record.competencyName) : "",
-      rating: null, recommendation: "", feedback: feedbackText, submittedAt: gradedOn,
-    });
+    // Teacher/assignment feedback text is only attached when Peer Review details are shared.
+    const feedbackText = sharedReviews
+      ? (text(matchedFeedback?.feedback_text, 5000) || text(row.feedback, 5000))
+      : "";
+    if (sharedGrades) {
+      rows.push({
+        course, activity, kind: "assignment", ...marks, gradedOn,
+        ...(feedbackText && peerOptions.includeFeedback ? { feedback: feedbackText } : {}),
+      });
+    }
+    if (discloseReviewDetails && peerOptions.includeFeedback && feedbackText && gradedOn) {
+      reviews.push({
+        reviewer: peerOptions.includeReviewerIdentity ? "Teacher" : "",
+        role: "Grader / Instructor",
+        source: "Moodle Teacher",
+        project: course,
+        competency: includeCompetency ? text(record.competencyName) : "",
+        rating: null, recommendation: "", feedback: feedbackText, submittedAt: gradedOn, status: "Completed",
+      });
+    }
   }
 
   if (sharedGrades) for (const row of bundle.lms.grades) {
@@ -108,26 +210,47 @@ export function buildRecruiterEvidenceDetails(record: WalletCompetencyRecordView
     const course = courses.get(courseBinding(row));
     const activity = text(row.item_name);
     const gradedOn = date(raw.gradedategraded ?? raw.dategraded);
-    const feedback = sharedReviews ? text(raw.feedback ?? raw.feedbackcontent ?? raw.feedbacktext, 5000) : "";
+    const feedback = sharedReviews && peerOptions.includeFeedback
+      ? text(raw.feedback ?? raw.feedbackcontent ?? raw.feedbacktext, 5000)
+      : "";
     if (marks && course && activity && gradedOn) rows.push({ course, activity, kind, ...marks, gradedOn, ...(feedback ? { feedback } : {}) });
   }
 
-  if (sharedReviews) for (const row of [...bundle.github.reviews, ...bundle.peerReviews]) {
+  if (discloseReviewDetails) for (const row of [...bundle.github.reviews, ...bundle.peerReviews]) {
+    const peerId = String(row.id ?? "");
+    if (peerId) {
+      if (seenPeerIds.has(peerId)) continue;
+      seenPeerIds.add(peerId);
+    }
+    const sourceLabel = peerReviewSourceLabel(row);
     const submittedAt = date(row.reviewed_at ?? row.review_date);
-    const feedback = text(row.comment, 5000) || text(row.review_text, 5000);
-    if (row.skill_id !== record.competencyId || row.learner_user_id !== record.learnerId
-      || row.context_status !== "Context Verified" || row.contributor_verification !== "Contributor Verified"
-      || !/^github$/i.test(String(row.source)) || !submittedAt
-      || !/^(?:completed|reviewed|verified|approved|accepted)$/i.test(String(row.status))) continue;
+    if (!sourceLabel || !submittedAt || !isEligibleDisclosedPeerReview(row, record)) continue;
     const imported = row.imported === true;
-    const rating = imported ? null : numeric(row.rating);
+    const ratingValue = imported || !peerOptions.includeFeedback ? null : numeric(row.rating);
+    const rating = ratingValue != null && Number.isInteger(ratingValue) && ratingValue >= 1 && ratingValue <= 5
+      ? ratingValue
+      : null;
+    const verifiedIdentity = canDisclosePeerReviewerIdentity(row);
+    const statusLabel = /^(?:completed|reviewed|verified|approved|accepted)$/i.test(String(row.status ?? ""))
+      || verifiedIdentity
+      ? "Completed"
+      : "Submitted";
+    const role = text(row.reviewer_role)
+      || (sourceLabel === "GitHub Contributor" ? "Project Collaborator" : "Peer Reviewer");
+    // Learner opt-in controls name disclosure. Context verification only affects status labeling.
     reviews.push({
-      reviewer: text(row.reviewer_name), source: "GitHub Contributor", project: text(row.project_name),
+      reviewer: peerOptions.includeReviewerIdentity ? text(row.reviewer_name) : "",
+      role,
+      source: sourceLabel,
+      project: text(row.project_name),
       competency: includeCompetency ? text(record.competencyName) : "",
-      rating: rating != null && Number.isInteger(rating) && rating >= 1 && rating <= 5 ? rating : null,
-      recommendation: imported ? "" : text(row.recommendation),
-      feedback,
+      rating,
+      recommendation: peerOptions.includeFeedback && !imported ? text(row.recommendation) : "",
+      feedback: peerOptions.includeFeedback
+        ? (text(row.comment, 5000) || text(row.review_text, 5000))
+        : "",
       submittedAt,
+      status: statusLabel,
     });
   }
 
@@ -136,7 +259,11 @@ export function buildRecruiterEvidenceDetails(record: WalletCompetencyRecordView
 
 /** Fetch fresh, owned source rows only for the selected competency's linked evidence. */
 export async function loadRecruiterEvidenceDetails(
-  client: SupabaseClient, record: WalletCompetencyRecordView, modes: EvidenceModes, includeCompetency: boolean,
+  client: SupabaseClient,
+  record: WalletCompetencyRecordView,
+  modes: EvidenceModes,
+  includeCompetency: boolean,
+  peerOptions: PeerReviewShareOptions = DEFAULT_PEER_REVIEW_SHARE_OPTIONS,
 ) {
   const evidence = record.evidencePackage;
   const shareReviews = modes.peer_reviews === "details";
@@ -157,7 +284,7 @@ export async function loadRecruiterEvidenceDetails(
       .select("moodle_assignment_id,moodle_site_url,feedback_text,grader_id,synced_at,raw")
       .eq("user_id", record.learnerId).in("moodle_assignment_id", assignmentIds) : null,
     shareReviews && reviewIds.length ? client.from("peer_reviews")
-      .select("learner_user_id,skill_id,reviewer_name,project_name,source,origin,imported,context_status,contributor_verification,status,verification_status,rating,recommendation,review_text,comment,reviewed_at,review_date")
+      .select("id,learner_user_id,skill_id,reviewer_name,reviewer_role,project_name,source,origin,imported,context_status,contributor_verification,status,verification_status,rating,recommendation,review_text,comment,reviewed_at,review_date")
       .eq("learner_user_id", record.learnerId).eq("skill_id", record.competencyId).in("id", reviewIds) : null,
     (shareGrades || shareReviews) && courseIds.length ? client.from("moodle_courses")
       .select("moodle_course_id,fullname,shortname,moodle_site_url")
@@ -185,7 +312,7 @@ export async function loadRecruiterEvidenceDetails(
       peerReviews: reviews?.data ?? [],
       teacherFeedback: linkedFeedback,
     },
-  }, modes, includeCompetency);
+  }, modes, includeCompetency, peerOptions);
 }
 
 /** Read only the signed snapshot for the current presentation and its selected fields. */
@@ -193,13 +320,29 @@ export function recruiterEvidenceForPresentation(payload: Row, competencyId: str
   const snapshot = object(payload.recruiterEvidenceDetails);
   if (snapshot.version !== 1 || snapshot.competencyId !== competencyId || !Array.isArray(selectedFields)) return null;
   const modes = object(payload.evidenceModes);
+  const peerOptions = normalizePeerReviewShareOptions(
+    modes.peer_reviews === "details" ? object(payload.peerReviewShareOptions) : null,
+  );
   const moodleAllowed = selectedFields.includes("lms_evidence") && modes.lms_evidence === "details";
-  const reviewsAllowed = selectedFields.includes("peer_reviews") && modes.peer_reviews === "details";
+  const reviewsAllowed = selectedFields.includes("peer_reviews")
+    && modes.peer_reviews === "details"
+    && (peerOptions.includeFeedback || peerOptions.includeReviewerIdentity);
   const moodle = moodleAllowed && Array.isArray(snapshot.moodle) ? snapshot.moodle.map((value: unknown) => {
     const { feedback, ...grade } = object(value);
-    return reviewsAllowed ? { ...grade, ...(feedback ? { feedback } : {}) } : grade;
+    return reviewsAllowed && peerOptions.includeFeedback ? { ...grade, ...(feedback ? { feedback } : {}) } : grade;
   }) : [];
-  const reviews = reviewsAllowed && Array.isArray(snapshot.reviews) ? snapshot.reviews : [];
+  const reviews = reviewsAllowed && Array.isArray(snapshot.reviews)
+    ? snapshot.reviews.map((value: unknown) => {
+      const row = object(value);
+      return {
+        ...row,
+        reviewer: peerOptions.includeReviewerIdentity ? text(row.reviewer) : "",
+        feedback: peerOptions.includeFeedback ? text(row.feedback, 5000) : "",
+        recommendation: peerOptions.includeFeedback ? text(row.recommendation) : "",
+        rating: peerOptions.includeFeedback ? numeric(row.rating) : null,
+      };
+    })
+    : [];
   if (!moodle.length && !reviews.length) return null;
   return { version: 1, competencyId, moodle, reviews };
 }

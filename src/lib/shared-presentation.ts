@@ -3,6 +3,7 @@
  * Recruiters may only see fields a learner explicitly shared in an active presentation.
  */
 
+import { displayCredentialIssuer } from "@/lib/display-credential-issuer";
 import { evidenceStatsFromPayloads } from "@/lib/recruiter-evidence";
 
 export type DisclosedClaim = {
@@ -250,7 +251,11 @@ export function mapCredentialShareToView(row: {
   const byId = (id: string) => disclosedFields.find((field) => field.id === id)?.value ?? null;
   const title = byId("credentialName") ?? byId("skill") ?? "Shared credential";
   const skill = byId("skill");
-  const issuer = byId("issuer");
+  const issuerRaw = byId("issuer");
+  const issuerDid = byId("issuerDid");
+  const issuer = issuerRaw || issuerDid
+    ? displayCredentialIssuer({ issuerName: issuerRaw, issuerDid })
+    : null;
   const hiddenFields = Array.isArray(row.hidden_fields)
     ? row.hidden_fields.filter((item): item is string => typeof item === "string")
     : [];

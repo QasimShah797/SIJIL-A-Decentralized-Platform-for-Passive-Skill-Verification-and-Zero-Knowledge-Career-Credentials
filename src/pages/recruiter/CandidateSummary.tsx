@@ -303,7 +303,8 @@ export default function CandidateSummary() {
                           id: credential.presentationId,
                           skill: activeSkill.name,
                           issuedAt: credential.createdAt,
-                          issuer: credential.subtitle,
+                          issuer: extractDisclosedCredentialIdentity(credential.disclosedPayload).issuer
+                            ?? (credential.source === "credential_share" ? credential.subtitle : null),
                           status: credential.status,
                         }))}
                     />

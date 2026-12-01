@@ -101,6 +101,18 @@ export const DEFAULT_EVIDENCE_MODES: EvidenceModes = {
   peer_reviews: "omit",
 };
 
+export type PeerReviewShareOptions = {
+  includeCount: boolean;
+  includeFeedback: boolean;
+  includeReviewerIdentity: boolean;
+};
+
+export const DEFAULT_PEER_REVIEW_SHARE_OPTIONS: PeerReviewShareOptions = {
+  includeCount: true,
+  includeFeedback: true,
+  includeReviewerIdentity: true,
+};
+
 export type EvidenceFieldAvailability = {
   present: boolean;
   privateAllowed: boolean;
@@ -191,6 +203,7 @@ function InfoTip({ text }: { text: string }) {
 
 export function RecruiterShareDisclosure({
   skillName, learnerName, issuer, issuedAt, verified, selectedFields, onChangeFields, evidenceModes, onChangeEvidenceModes,
+  peerReviewShareOptions = DEFAULT_PEER_REVIEW_SHARE_OPTIONS, onChangePeerReviewShareOptions,
   evidenceAvailability, evidencePreview, evidenceStatus, onRefreshEvidence, credentials, activeId, onChooseCredential,
   onCancel, onConfirm, confirming, canContinue, step,
 }: {
@@ -203,6 +216,8 @@ export function RecruiterShareDisclosure({
   onChangeFields: (next: string[]) => void;
   evidenceModes: EvidenceModes;
   onChangeEvidenceModes: (next: EvidenceModes) => void;
+  peerReviewShareOptions?: PeerReviewShareOptions;
+  onChangePeerReviewShareOptions?: (next: PeerReviewShareOptions) => void;
   evidenceAvailability?: EvidenceShareAvailability;
   evidencePreview?: Partial<Record<keyof EvidenceModes, string>>;
   evidenceStatus: "loading" | "ready" | "error";
@@ -224,7 +239,13 @@ export function RecruiterShareDisclosure({
     practical_task_result: { title: "Assessment (Practical Task)", preview: "Assessment (Practical)", description: "Share hands-on task result and score." },
     github_evidence: { title: "GitHub Activity", description: "Share repository details and your contributor activity." },
     lms_evidence: { title: "Moodle Activity", description: "Share released Moodle grades, including exact marks." },
-    peer_reviews: { title: "Peer Review", description: "Share validated reviewer identities and feedback from Moodle or GitHub." },
+    peer_reviews: {
+      title: "Peer Review",
+      description: "Share eligible completed peer reviews linked to this credential.",
+      preview: peerReviewShareOptions.includeFeedback
+        ? "Individual reviews"
+        : "Review count only",
+    },
   };
   const identityPreview = [
     { label: "Learner", value: learnerName },
@@ -284,7 +305,9 @@ export function RecruiterShareDisclosure({
                 <div key={card.id}>
                   <DisclosureSwitch label={labels[card.id].title}
                     description={evidenceStatus === "ready" && !evidenceAvailability?.[card.id]?.present
-                      ? "No evidence linked to this credential."
+                      ? (card.id === "peer_reviews"
+                        ? "No completed peer review is linked to this credential yet, so it cannot be shared with recruiters."
+                        : "No evidence linked to this credential.")
                       : labels[card.id].description}
                     icon={card.icon} checked={evidenceModes[card.id] !== "omit"}
                     disabled={!cards.includes(card)}
@@ -295,6 +318,40 @@ export function RecruiterShareDisclosure({
                         onChange={(event) => onChangeEvidenceModes({ ...evidenceModes, [card.id]: event.target.checked ? "private" : "details" })} />
                       Share a private proof
                     </label>
+                  )}
+                  {card.id === "peer_reviews" && evidenceModes.peer_reviews !== "omit" && onChangePeerReviewShareOptions && (
+                    <div className="mt-2 space-y-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+                      <p className="font-semibold text-slate-800">Peer Review disclosure</p>
+                      <label className="flex items-start gap-2">
+                        <input type="checkbox" className="mt-0.5" checked={peerReviewShareOptions.includeCount} disabled
+                          onChange={() => undefined} />
+                        <span>Share number of eligible reviews</span>
+                      </label>
+                      <label className="flex items-start gap-2">
+                        <input
+                          type="checkbox"
+                          className="mt-0.5"
+                          checked={peerReviewShareOptions.includeFeedback}
+                          onChange={(event) => onChangePeerReviewShareOptions({
+                            ...peerReviewShareOptions,
+                            includeFeedback: event.target.checked,
+                          })}
+                        />
+                        <span>Share individual review ratings and feedback</span>
+                      </label>
+                      <label className="flex items-start gap-2">
+                        <input
+                          type="checkbox"
+                          className="mt-0.5"
+                          checked={peerReviewShareOptions.includeReviewerIdentity}
+                          onChange={(event) => onChangePeerReviewShareOptions({
+                            ...peerReviewShareOptions,
+                            includeReviewerIdentity: event.target.checked,
+                          })}
+                        />
+                        <span>Share reviewer identity when available and permitted</span>
+                      </label>
+                    </div>
                   )}
                 </div>
               ))}

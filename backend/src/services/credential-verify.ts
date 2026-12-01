@@ -26,6 +26,7 @@ export type VerificationReason =
   | "evidence_mismatch"
   | "missing_anchor"
   | "pending_anchor"
+  | "failed_anchor"
   | "ledger_hash_mismatch"
   | "revoked"
   | "revocation_pending"
@@ -42,7 +43,7 @@ export interface VerificationChecks {
   holder: "bound" | "mismatch" | "missing" | "not_checked";
   evidence: "match" | "mismatch" | "unavailable" | "legacy" | "not_checked";
   issuer: "trusted" | "untrusted" | "not_checked";
-  anchor: "match" | "missing" | "hash_mismatch" | "pending" | "unavailable" | "not_checked";
+  anchor: "match" | "missing" | "hash_mismatch" | "pending" | "failed" | "unavailable" | "not_checked";
   revocation: "active" | "revoked" | "pending" | "not_checked";
   zkp: "valid" | "invalid" | "not_applicable" | "not_checked";
 }
@@ -174,9 +175,10 @@ export async function evaluateCredentialVerification(
 
   const ledgerView = await readLedger(deps.ledger, snapshot.credentialId, recomputedHash);
   if (ledgerView === "unavailable") {
-    if (snapshot.anchorStatus !== "anchored") {
-      return baseResult(snapshot, verifiedAt, "pending_anchor", recomputedHash, detail, "pending_anchor");
+    if (snapshot.anchorStatus === "failed") {
+      return baseResult(snapshot, verifiedAt, "pending_anchor", recomputedHash, detail, "failed_anchor");
     }
+    // Do not call an unreachable ledger "pending confirmation".
     return baseResult(snapshot, verifiedAt, "ledger_unavailable", recomputedHash, detail, "ledger_unavailable");
   }
 
@@ -184,6 +186,9 @@ export async function evaluateCredentialVerification(
     // Recorded as anchored but absent from the configured ledger: an anchoring gap, not tampering.
     if (snapshot.anchorStatus === "anchored") {
       return baseResult(snapshot, verifiedAt, "ledger_missing", recomputedHash, detail, "missing_anchor");
+    }
+    if (snapshot.anchorStatus === "failed") {
+      return baseResult(snapshot, verifiedAt, "pending_anchor", recomputedHash, detail, "failed_anchor");
     }
     return baseResult(snapshot, verifiedAt, "pending_anchor", recomputedHash, detail, "pending_anchor");
   }
@@ -281,13 +286,15 @@ function checksFor(snapshot: CredentialVerifySnapshot, reason: VerificationReaso
       ? "hash_mismatch"
       : reason === "missing_anchor"
         ? "missing"
-        : reason === "ledger_unavailable"
-          ? "unavailable"
-          : reason === "pending_anchor" || reason === "incomplete"
-            ? "pending"
-            : reason === "valid" || reason === "revoked" || reason === "revocation_pending"
-              ? "match"
-              : "not_checked",
+        : reason === "failed_anchor"
+          ? "failed"
+          : reason === "ledger_unavailable"
+            ? "unavailable"
+            : reason === "pending_anchor" || reason === "incomplete"
+              ? "pending"
+              : reason === "valid" || reason === "revoked" || reason === "revocation_pending"
+                ? "match"
+                : "not_checked",
     revocation: reason === "revoked"
       ? "revoked"
       : reason === "revocation_pending"

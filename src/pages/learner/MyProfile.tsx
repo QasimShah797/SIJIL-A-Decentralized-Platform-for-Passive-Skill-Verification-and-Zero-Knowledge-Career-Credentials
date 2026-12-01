@@ -18,6 +18,7 @@ import {
   Camera,
   Mail,
 } from "lucide-react";
+import { DeleteAccountProfileSection } from "@/components/auth/AccountSettings";
 import { LearnerWorkspaceShell } from "@/components/sijil/LearnerWorkspaceShell";
 import { PageSkeleton } from "@/components/sijil/SkeletonLoader";
 import {
@@ -674,6 +675,8 @@ export default function MyProfile() {
               )}
             </div>
           </div>
+
+          <DeleteAccountProfileSection role="learner" />
         </div>
       </div>
     </LearnerWorkspaceShell>

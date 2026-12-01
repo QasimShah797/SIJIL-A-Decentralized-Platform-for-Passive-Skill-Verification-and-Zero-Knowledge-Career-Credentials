@@ -100,12 +100,22 @@ export function competencyJourney(
     .sort((left, right) => Date.parse(left.issuedAt) - Date.parse(right.issuedAt));
 }
 
+function evidenceSourceLabel(source: SharedCompetencyVersion["evidenceSource"]): string | null {
+  if (source === "github") return "GitHub evidence";
+  if (source === "moodle") return "LMS evidence";
+  if (source === "practical") return "Practical assessment";
+  return null;
+}
+
 function versionVerification(version: SharedCompetencyVersion): JourneyVerification {
-  if (version.status === "issued" && version.hasCredential) {
-    return version.anchorStatus === "confirmed" ? "Verified" : "Shared";
+  if (version.status !== "issued" || !version.hasCredential) {
+    return version.status === "pending_evidence" ? "Pending" : "Not verified";
   }
-  if (version.status === "awaiting_validation") return "Pending";
-  return "Not verified";
+  if (version.anchorStatus === "confirmed") return "Verified";
+  if (version.anchorStatus === "failed") return "Not verified";
+  if (version.anchorStatus === "not_requested") return "Pending";
+  // unavailable: share is real, ledger confirm could not be completed
+  return "Shared";
 }
 
 function credentialMilestones(
@@ -132,24 +142,33 @@ function recordedVersionMilestones(
 ): JourneyMilestone[] {
   return versions
     .filter((version) => skillMatches(version.skillName, skill))
-    .map((version) => ({
-      id: `version:${version.id}`,
-      kind: "version" as const,
-      title: version.status === "issued"
-        ? `Credential version ${version.versionNumber}`
-        : `Progress version ${version.versionNumber}`,
-      detail: version.status === "issued"
-        ? (version.hasCredential
-          ? "Signed credential recorded from shared progress"
-          : "Version marked issued without a stored credential id")
-        : version.status === "awaiting_validation"
-          ? "Evidence recorded · awaiting validation"
-          : "Evidence recorded for this competency",
-      date: version.createdAt,
-      verification: versionVerification(version),
-      skill: version.skillName,
-      outcome: version.status,
-    }));
+    .map((version) => {
+      const source = evidenceSourceLabel(version.evidenceSource);
+      const anchorLabel = version.anchorStatus === "confirmed"
+        ? "Blockchain anchor confirmed"
+        : version.anchorStatus === "failed"
+          ? "Blockchain anchor failed"
+          : version.anchorStatus === "unavailable"
+            ? "Blockchain anchor unavailable"
+            : "Blockchain anchor pending";
+      const issuedDetail = version.hasCredential
+        ? `Signed credential v${version.versionNumber}${source ? ` · ${source}` : ""} · ${anchorLabel}`
+        : "Version marked issued without a stored credential id";
+      return {
+        id: `version:${version.id}`,
+        kind: "version" as const,
+        title: version.status === "issued"
+          ? `${skill} · Credential version ${version.versionNumber}`
+          : `${skill} · Progress version ${version.versionNumber}`,
+        detail: version.status === "issued"
+          ? issuedDetail
+          : `Evidence recorded${source ? ` · ${source}` : ""} · awaiting issuer validation`,
+        date: version.createdAt,
+        verification: versionVerification(version),
+        skill: version.skillName,
+        outcome: version.status,
+      };
+    });
 }
 
 function evidencePackage(payload: Record<string, unknown> | null | undefined): Record<string, unknown> {

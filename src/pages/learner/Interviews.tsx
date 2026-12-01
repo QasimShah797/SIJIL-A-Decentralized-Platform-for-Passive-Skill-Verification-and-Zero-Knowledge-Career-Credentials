@@ -10,13 +10,70 @@ import {
   INTERVIEW_MODE_LABELS,
   formatInterviewDateTime,
   formatInterviewDuration,
+  interviewDisplayStatusBadgeVariant,
+  interviewDisplayStatusLabel,
+  interviewMeetingHref,
+  interviewMeetingLinkPresentation,
+  resolveInterviewDisplayStatus,
   type ScheduledInterviewView,
 } from "@/lib/interview";
+
+function MeetingLink({ interview }: { interview: ScheduledInterviewView }) {
+  const displayStatus = resolveInterviewDisplayStatus(interview);
+  const presentation = interviewMeetingLinkPresentation(displayStatus);
+  if (presentation === "hide") {
+    return <span className="text-[#64748b]">{interview.locationOrLink || "—"}</span>;
+  }
+
+  let href = interviewMeetingHref(interview.locationOrLink);
+  if (!href) {
+    try {
+      const url = new URL(interview.locationOrLink.trim());
+      if (url.protocol === "https:" || url.protocol === "http:") href = url.href;
+    } catch {
+      // In-person interviews have a location instead of a URL.
+    }
+  }
+  if (!href) return <span>{interview.locationOrLink}</span>;
+
+  const isMeet = (() => {
+    try {
+      return new URL(href).hostname === "meet.google.com";
+    } catch {
+      return false;
+    }
+  })();
+
+  if (presentation === "archive") {
+    return (
+      <a
+        href={href}
+        target="_blank"
+        rel="noreferrer"
+        className="text-sm font-medium text-[#64748b] underline-offset-2 hover:text-[#334155] hover:underline"
+      >
+        Meeting Link
+      </a>
+    );
+  }
+
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+      className="font-medium text-sijil-blue underline underline-offset-2"
+    >
+      {isMeet ? "Join Google Meet" : "Open meeting link"}
+    </a>
+  );
+}
 
 export default function LearnerInterviews() {
   const [interviews, setInterviews] = useState<ScheduledInterviewView[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [, setTick] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -34,6 +91,13 @@ export default function LearnerInterviews() {
       cancelled = true;
     };
   }, []);
+
+  // Refresh display status when an interview window starts or ends without a full reload.
+  useEffect(() => {
+    if (interviews.length === 0) return;
+    const id = window.setInterval(() => setTick((value) => value + 1), 30_000);
+    return () => window.clearInterval(id);
+  }, [interviews.length]);
 
   return (
     <LearnerWorkspaceShell variant="dashboard">
@@ -61,6 +125,7 @@ export default function LearnerInterviews() {
         <div className="space-y-3">
           {interviews.map((interview) => {
             const ModeIcon = interview.mode === INTERVIEW_MODE.VIDEO_CALL ? Video : MapPin;
+            const displayStatus = resolveInterviewDisplayStatus(interview);
             return (
               <article key={interview.id} className="learner-stat-card p-5">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -73,35 +138,15 @@ export default function LearnerInterviews() {
                       {formatInterviewDateTime(interview.scheduledAt, interview.timeZone)} · {formatInterviewDuration(interview.durationMinutes)}
                     </p>
                   </div>
-                  <StatusBadge variant={interview.status === "cancelled" ? "destructive" : "verified"}>
-                    {interview.status === "cancelled" ? "Cancelled" : "Scheduled"}
+                  <StatusBadge variant={interviewDisplayStatusBadgeVariant(displayStatus)}>
+                    {interviewDisplayStatusLabel(displayStatus)}
                   </StatusBadge>
                 </div>
                 <p className="mt-3 flex flex-wrap items-center gap-2 text-sm text-[#334155]">
                   <ModeIcon className="h-4 w-4 text-sijil-blue" />
                   <span>{INTERVIEW_MODE_LABELS[interview.mode]}</span>
                   <span>·</span>
-                  {(() => {
-                    let href: URL | null = null;
-                    try {
-                      const url = new URL(interview.locationOrLink.trim());
-                      if (url.protocol === "https:" || url.protocol === "http:") href = url;
-                    } catch {
-                      // In-person interviews have a location instead of a URL.
-                    }
-                    return href ? (
-                      <a
-                        href={href.href}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="font-medium text-sijil-blue underline underline-offset-2"
-                      >
-                        {href.hostname === "meet.google.com" ? "Join Google Meet" : "Open meeting link"}
-                      </a>
-                    ) : (
-                      <span>{interview.locationOrLink}</span>
-                    );
-                  })()}
+                  <MeetingLink interview={interview} />
                 </p>
                 {interview.notes ? (
                   <p className="mt-2 text-sm text-[#64748b]">{interview.notes}</p>

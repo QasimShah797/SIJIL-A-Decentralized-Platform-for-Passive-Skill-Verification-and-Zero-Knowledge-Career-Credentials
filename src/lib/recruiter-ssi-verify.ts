@@ -3,6 +3,7 @@
  * "Verified" is only allowed when the backend status confirms a successful check.
  */
 import { shareShowsVerified } from "@/lib/ledger-status";
+import { displayCredentialIssuer } from "@/lib/display-credential-issuer";
 import type { LedgerVerifyResult } from "@/services/api/ledger.api";
 
 export type SsiVerifyUiState =
@@ -60,13 +61,19 @@ export function extractDisclosedCredentialIdentity(
     return null;
   };
 
-  const issuer = asText(recruiterInfo?.issuer)
+  const issuerName = asText(recruiterInfo?.issuer)
     ?? asText(meta.issuer_name)
     ?? asText(meta.issuer)
     ?? fieldValue("issuer")
-    ?? fieldValue("issuerDid")
-    ?? asText(meta.issuer_did)
     ?? null;
+  const issuerDid = asText(meta.issuer_did)
+    ?? fieldValue("issuerDid")
+    ?? null;
+
+  // Display brand only — never rewrite signed issuer_name / issuer_did records.
+  const issuer = issuerName || issuerDid
+    ? displayCredentialIssuer({ issuerName, issuerDid })
+    : null;
 
   const issuedAt = asText(timestamps?.credentialIssuedAt)
     ?? asText(recruiterInfo?.issuedAt)
