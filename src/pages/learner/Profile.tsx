@@ -42,6 +42,7 @@ import { cn, formatSupabaseError } from "@/lib/utils";
 import { listOpenJobsForLearners, matchJobSkills, type RecruiterJob } from "@/lib/recruiter-jobs";
 import type { CandidateView } from "@/lib/db/candidates";
 import { CONFIRMED_LABEL } from "@/lib/skill-confirmation-copy";
+import { validateCompetencyName } from "@/lib/competency-name";
 
 export default function LearnerProfile() {
   const navigate = useNavigate();
@@ -54,6 +55,7 @@ export default function LearnerProfile() {
   const [open, setOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState("");
+  const [nameError, setNameError] = useState<string | null>(null);
   const [declareQuery, setDeclareQuery] = useState("");
   const { user } = useAuth();
   const identity = useSsiIdentity();
@@ -164,6 +166,7 @@ export default function LearnerProfile() {
   const resetForm = () => {
     setEditingId(null);
     setName("");
+    setNameError(null);
   };
 
   const handleDialogOpenChange = (next: boolean) => {
@@ -173,22 +176,48 @@ export default function LearnerProfile() {
   };
 
   const openAddDialog = (prefill?: string) => {
+    const draft = prefill?.trim() ?? "";
+    if (draft) {
+      const check = validateCompetencyName(draft);
+      if (!check.ok) {
+        setDeclareQuery(draft);
+        toast({
+          title: "Invalid competency name",
+          description: check.error,
+          variant: "destructive",
+        });
+        return;
+      }
+    }
     resetForm();
-    if (prefill?.trim()) setName(prefill.trim());
+    if (draft) setName(draft);
     setOpen(true);
   };
 
   const openEditDialog = (skill: DeclaredSkill) => {
     setEditingId(skill.id);
     setName(skill.name);
+    setNameError(null);
     setOpen(true);
   };
 
   const handleSaveCompetency = async () => {
     if (!canSubmit || !user || saving) return;
+    const check = validateCompetencyName(name);
+    if (!check.ok) {
+      setNameError(check.error);
+      toast({
+        title: isEditing ? "Could not update competency" : "Could not add competency",
+        description: check.error,
+        variant: "destructive",
+      });
+      return;
+    }
+
+    setNameError(null);
     setSaving(true);
     try {
-      const payload = { name: name.trim() };
+      const payload = { name: check.name };
       if (isEditing && editingId) {
         await updateSkill(editingId, payload);
         toast({ title: "Competency updated", description: `${payload.name} saved.` });
@@ -206,9 +235,11 @@ export default function LearnerProfile() {
       setOpen(false);
       setDeclareQuery("");
     } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      setNameError(message);
       toast({
         title: isEditing ? "Could not update competency" : "Could not add competency",
-        description: e instanceof Error ? e.message : String(e),
+        description: message,
         variant: "destructive",
       });
     } finally {
@@ -509,17 +540,29 @@ export default function LearnerProfile() {
                 <Input
                   id="competency-name"
                   value={name}
-                  onChange={(event) => setName(event.target.value)}
+                  onChange={(event) => {
+                    setName(event.target.value);
+                    if (nameError) setNameError(null);
+                  }}
                   required
                   disabled={saving}
-                  aria-describedby={isEditing ? undefined : "competency-evidence-help"}
-                  className="h-12 rounded-xl border-sijil-blue/30 px-4 text-base focus-visible:ring-sijil-blue"
+                  aria-invalid={Boolean(nameError)}
+                  aria-describedby={[nameError ? "competency-name-error" : null, isEditing ? null : "competency-evidence-help"].filter(Boolean).join(" ") || undefined}
+                  className={cn(
+                    "h-12 rounded-xl border-sijil-blue/30 px-4 text-base focus-visible:ring-sijil-blue",
+                    nameError && "border-destructive focus-visible:ring-destructive",
+                  )}
                 />
+                {nameError ? (
+                  <p id="competency-name-error" role="alert" className="text-sm text-destructive">
+                    {nameError}
+                  </p>
+                ) : null}
               </div>
               {!isEditing && (
                 <p id="competency-evidence-help" className="flex items-start gap-3 rounded-xl bg-sijil-blue/5 p-3.5 text-sm text-slate-600">
                   <Info className="mt-0.5 h-5 w-5 shrink-0 text-sijil-blue" aria-hidden="true" />
-                  Only the name is required. You can link evidence from GitHub, LMS, and other connected platforms afterwards.
+                  Use a real skill name (for example React or Project Management). Numbers, person names, and placeholders are not allowed.
                 </p>
               )}
             </div>

@@ -2,6 +2,7 @@ import { supabase } from "@/integrations/supabase/client";
 import type { RelatedEvidenceApiView } from "@/services/api/skills.api";
 import { syncGitHubAfterSkillDeclare } from "@/lib/github-integration";
 import { cleanupCompetencyRelatedData, removeDeclaredSkillRow } from "@/lib/db/competency-cleanup";
+import { assertValidCompetencyName } from "@/lib/competency-name";
 import { formatSupabaseError } from "@/lib/utils";
 import {
   applySkillEventApi,
@@ -72,7 +73,10 @@ export async function insertDeclaredSkill(
   allDeclaredSkills: DeclaredSkill[],
   onEvidenceSynced: () => Promise<void>,
 ): Promise<DeclaredSkill> {
-  const viaApi = await createSkillApi(skill, true);
+  const validatedName = assertValidCompetencyName(skill.name);
+  const skillInput = { ...skill, name: validatedName };
+
+  const viaApi = await createSkillApi(skillInput, true);
   if (viaApi) return viaApi.skill;
 
   const syncFallbackEvidence = (declared: DeclaredSkill) => {
@@ -82,7 +86,7 @@ export async function insertDeclaredSkill(
       .catch(() => undefined);
   };
 
-  const normalizedName = skill.name.trim().toLowerCase();
+  const normalizedName = validatedName.toLowerCase();
   const { data: existing, error: existingError } = await supabase
     .from("declared_skills")
     .select("*")
@@ -102,9 +106,9 @@ export async function insertDeclaredSkill(
     .from("declared_skills")
     .insert({
       user_id: userId,
-      name: skill.name,
-      domain: skill.domain || "General",
-      description: skill.description || "",
+      name: validatedName,
+      domain: skillInput.domain || "General",
+      description: skillInput.description || "",
       status: "Skill Claimed",
     })
     .select("*")
@@ -170,11 +174,14 @@ export async function updateDeclaredSkill(
   skillId: string,
   skill: Pick<DeclaredSkill, "name"> & Partial<Pick<DeclaredSkill, "domain" | "description">>,
 ): Promise<DeclaredSkill> {
-  const viaApi = await updateSkillApi(skillId, skill);
+  const validatedName = assertValidCompetencyName(skill.name);
+  const skillInput = { ...skill, name: validatedName };
+
+  const viaApi = await updateSkillApi(skillId, skillInput);
   if (viaApi) return viaApi;
 
   const patch: Record<string, unknown> = {
-    name: skill.name.trim(),
+    name: validatedName,
   };
   if (skill.domain != null) patch.domain = skill.domain.trim() || "General";
   if (skill.description != null) patch.description = skill.description.trim();
