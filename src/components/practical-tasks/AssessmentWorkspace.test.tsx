@@ -18,6 +18,11 @@ describe("practical assessment workspace", () => {
     const { rerender } = render(<AssessmentWorkspace {...props} currentIndex={0} remainingMs={30_000} expiredIds={[]} />);
     expect(screen.getByRole("timer")).toHaveTextContent("00:30");
     expect(screen.getByText("first prompt")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Next" })).toBeDisabled();
+    expect(screen.getAllByRole("button", { name: /^Question 2,/ })[0]).toBeDisabled();
+
+    rerender(<AssessmentWorkspace {...props} answers={{ first: "A" }} currentIndex={0} remainingMs={20_000} expiredIds={[]} />);
+    expect(screen.getByRole("button", { name: "Next" })).toBeEnabled();
 
     rerender(<AssessmentWorkspace {...props} currentIndex={0} remainingMs={0} expiredIds={["first"]} />);
     expect(screen.getByRole("button", { name: /A One Select/i })).toBeDisabled();

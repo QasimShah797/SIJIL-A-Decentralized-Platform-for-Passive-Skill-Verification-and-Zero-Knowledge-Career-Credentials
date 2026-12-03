@@ -23,7 +23,7 @@ import type {
 import { fetchGitHubConnection } from "@/lib/github-integration";
 import { fetchMoodleConnection } from "@/lib/moodle-integration";
 import { toast } from "@/hooks/use-toast";
-import { mapWalletAnchorStatus } from "@/lib/ledger-status";
+import { mapWalletAnchorStatus, walletAnchorDisplayStatus } from "@/lib/ledger-status";
 import { EmptyState } from "@/components/sijil/EmptyState";
 import {
   ClipboardList,
@@ -87,12 +87,7 @@ function resolveEvidencePackage(record: WalletCompetencyRecordView): WalletEvide
 }
 
 function walletFabricStatus(credential?: { ledgerAnchorStatus?: string | null; anchorStatus?: string }): string | null {
-  const ledger = credential?.ledgerAnchorStatus ?? null;
-  const db = credential?.anchorStatus ?? null;
-  // Prefer a confirmed DB/ledger anchored state over a stale pre-anchor "pending" cache hit.
-  if (db === "anchored" || ledger === "anchored") return "anchored";
-  if (ledger === "revoked" || db === "revoked") return ledger === "revoked" ? ledger : "revoked";
-  return ledger ?? db ?? null;
+  return walletAnchorDisplayStatus(credential?.ledgerAnchorStatus, credential?.anchorStatus);
 }
 
 function matchingCredential<T extends { skill: string; name: string }>(

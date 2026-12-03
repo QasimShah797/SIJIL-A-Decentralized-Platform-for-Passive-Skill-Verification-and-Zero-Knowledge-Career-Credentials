@@ -14,7 +14,7 @@ import { ArrowLeft, Share2, ShieldCheck, FileText, Github, BookOpen, FileUp, Mes
 import { useCredentials } from "@/hooks/useLearnerData";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
-import { mapWalletAnchorStatus, shareShowsVerified } from "@/lib/ledger-status";
+import { mapWalletAnchorStatus, shareShowsVerified, walletAnchorDisplayStatus } from "@/lib/ledger-status";
 import { displayCredentialIssuer } from "@/lib/display-credential-issuer";
 import { fetchLedgerHistory, verifyCredentialLedgerApi, type LedgerHistoryEntry, type LedgerVerifyResult } from "@/services/api/ledger.api";
 
@@ -120,19 +120,14 @@ export default function CredentialDetails() {
   }
 
   const totalSupporting = repoEvidence.length;
-  const anchorBadge = mapWalletAnchorStatus(
-    ledgerResult?.status === "verified" || c.anchorStatus === "anchored" || c.ledgerAnchorStatus === "anchored"
-      ? "anchored"
-      : ledgerResult?.status === "revoked"
-        ? "revoked"
-        : ledgerResult?.status === "pending_anchor"
-          ? "pending"
-          : ledgerResult?.checks?.anchor === "hash_mismatch"
-            ? "hash_mismatch"
-            : ledgerResult?.status === "ledger_unavailable"
-              ? "unavailable"
-              : c.ledgerAnchorStatus ?? c.anchorStatus,
-  );
+  const anchorCheck = ledgerResult?.checks?.anchor;
+  const liveAnchor = ledgerResult?.status === "revoked" ? "revoked"
+    : anchorCheck === "match" ? "anchored"
+    : anchorCheck === "missing" ? "not_on_ledger"
+    : anchorCheck === "unavailable" || anchorCheck === "hash_mismatch" || anchorCheck === "pending" || anchorCheck === "failed"
+      ? anchorCheck
+      : c.ledgerAnchorStatus;
+  const anchorBadge = mapWalletAnchorStatus(walletAnchorDisplayStatus(liveAnchor, c.anchorStatus));
   const blockchainConfirmed = shareShowsVerified({
     ledgerStatus: ledgerResult?.status ?? null,
     detail: ledgerResult?.detail,

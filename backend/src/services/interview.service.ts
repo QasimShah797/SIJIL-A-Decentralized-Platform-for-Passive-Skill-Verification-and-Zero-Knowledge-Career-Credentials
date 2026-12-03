@@ -274,7 +274,7 @@ export class InterviewService {
     // Video calls: create Meet on the SIJIL Calendar BEFORE insert/email (unless recruiter overrode).
     if (input.mode === INTERVIEW_MODE.VIDEO_CALL && !manualVideoOverride) {
       if (!getGoogleCalendarOAuthConfig()) {
-        throw new AppError("Automatic Google Meet is unavailable. Enter your own meeting link, or ask a SIJIL administrator to configure Google Calendar.", 503);
+        throw new AppError("Automatic Google Meet is unavailable because Google Calendar OAuth settings are missing on this SIJIL backend. Enter your own meeting link, or ask an administrator to configure Google Calendar.", 503);
       }
       const meet = await createGoogleMeetEvent({
         summary: `SIJIL interview: ${contact.name} / ${recruiter.name}`,
@@ -326,7 +326,7 @@ export class InterviewService {
     if (error || !data) {
       const code = error && "code" in error ? error.code ?? null : null;
       const missingZone = code === "42703" || /time_zone/i.test(error?.message ?? "");
-      const missingEventCol = code === "42703" || /google_calendar_event_id/i.test(error?.message ?? "");
+      const missingEventCol = /google_calendar_event_id/i.test(error?.message ?? "");
       console.error("interview save failed", { code });
       if (missingZone && /time_zone/i.test(error?.message ?? "")) {
         if (googleCalendarEventId) await deleteGoogleCalendarEventQuietly(googleCalendarEventId);
@@ -349,7 +349,9 @@ export class InterviewService {
       // Unique race: another request inserted first — return that row instead of failing.
       const recovered = await this.findScheduledNear(recruiterId, input.candidateId, scheduledAt, accessToken);
       if (recovered) {
-        if (googleCalendarEventId) await deleteGoogleCalendarEventQuietly(googleCalendarEventId);
+        if (googleCalendarEventId && recovered.googleCalendarEventId !== googleCalendarEventId) {
+          await deleteGoogleCalendarEventQuietly(googleCalendarEventId);
+        }
         return recovered;
       }
       if (googleCalendarEventId) await deleteGoogleCalendarEventQuietly(googleCalendarEventId);

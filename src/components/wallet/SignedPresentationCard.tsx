@@ -19,11 +19,15 @@ import { walletShareRequest } from "@/lib/sharing/guide";
 import { apiRequest } from "@/services/api/client";
 import { displayCredentialIssuer } from "@/lib/display-credential-issuer";
 import { GuidedShareFlow } from "./GuidedShareFlow";
+import { walletAnchorDisplayStatus } from "@/lib/ledger-status";
 
 function statusLabel(credential: CredentialView): string {
-  if (credential.ledgerAnchorStatus === "anchored" || credential.anchorStatus === "anchored") {
-    return "Anchored";
-  }
+  const anchor = walletAnchorDisplayStatus(credential.ledgerAnchorStatus, credential.anchorStatus);
+  if (anchor === "anchored") return "Anchored";
+  if (anchor === "previously_anchored") return "Anchor recorded · live check unavailable";
+  if (anchor === "not_on_ledger") return "Not found on ledger";
+  if (anchor === "hash_mismatch") return "Anchor mismatch";
+  if (anchor === "revoked") return "Revoked";
   if (credential.verification === "verified" || credential.attestation === "attested") {
     return "Confirmed";
   }
@@ -94,7 +98,7 @@ export function SignedPresentationCard({ onBack }: { onBack: () => void }) {
       }),
       status: statusLabel(credential),
       issuedAt: credential.validFrom,
-      anchorStatus: credential.ledgerAnchorStatus ?? credential.anchorStatus,
+      anchorStatus: walletAnchorDisplayStatus(credential.ledgerAnchorStatus, credential.anchorStatus),
       evidenceAvailability: assessEvidenceShareAvailability(record?.evidencePackage),
       recruiterEvidencePreview: evidence ? {
         github_evidence: repos.length

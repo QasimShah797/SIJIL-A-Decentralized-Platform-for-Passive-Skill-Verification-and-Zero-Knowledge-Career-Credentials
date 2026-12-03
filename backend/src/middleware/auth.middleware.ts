@@ -12,12 +12,15 @@ function isUnreachableAuth(error: unknown): boolean {
   const text = `${row.name ?? ""} ${row.message ?? ""} ${row.cause?.code ?? ""} ${row.cause?.message ?? ""}`.toLowerCase();
   return (
     text.includes("fetch failed")
+    || row.name === "AuthRetryableFetchError"
     || text.includes("timeout")
     || text.includes("und_err_connect_timeout")
     || text.includes("econnrefused")
     || text.includes("enotfound")
     || text.includes("network")
     || row.status === 0
+    || row.status === 429
+    || (typeof row.status === "number" && row.status >= 500)
   );
 }
 

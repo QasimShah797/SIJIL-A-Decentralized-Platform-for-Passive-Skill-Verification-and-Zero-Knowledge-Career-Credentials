@@ -22,7 +22,7 @@ import {
   deriveWalletRecordStatus,
   type WalletAttemptHistoryItem,
 } from "../_shared/wallet-competency.ts";
-import { collectPlatformEvidenceForTask } from "../_shared/platform-task-evidence.ts";
+import { collectPlatformEvidenceForTask, hasRelevantTaskEvidence, NO_RELEVANT_TASK_DATA, type EvidenceClient } from "../_shared/platform-task-evidence.ts";
 import {
   evaluateWalletReadyPromotion,
   GITHUB_EVIDENCE_SOURCE,
@@ -693,7 +693,7 @@ Deno.serve(async (req) => {
 
     if (body.action === "generate") {
       const { skill, repos, variationSeed } = parseGenerateRequest(body);
-      const skillName = skill.name;
+      const requestedSkillName = skill.name;
       const skillDomain = skill.domain ?? "General";
 
       if (body.taskType === "mcq") {
@@ -703,29 +703,26 @@ Deno.serve(async (req) => {
 
         const parsed = parseMcqGenerateBody(body);
         const skillId = parsed.skillId;
-        let platformEvidence = {
-          githubRepos: repos,
-          promptBlock: "",
-          sources: {
-            github: [] as string[],
-            lms: [] as string[],
-            moodle: [] as string[],
-            uploads: [] as string[],
-            linkedin: null as string | null,
-          },
-        };
-        try {
-          platformEvidence = await withTimeout(
-            collectPlatformEvidenceForTask(admin, userId, skillId, skillName),
-            4000,
-            "platform evidence",
-          );
-        } catch (err) {
-          console.error("platform evidence skipped:", err instanceof Error ? err.message : String(err));
+        if (!skillId) return json({ error: "Declared skill is required" }, 400);
+        const { data: declaredSkill, error: skillError } = await admin
+          .from("declared_skills")
+          .select("name")
+          .eq("id", skillId)
+          .eq("user_id", userId)
+          .maybeSingle();
+        if (skillError) return json({ error: "Could not check the declared skill" }, 503);
+        if (!declaredSkill) return json({ error: "Declared skill not found" }, 404);
+        const skillName = declaredSkill.name;
+        const platformEvidence = await withTimeout(
+          collectPlatformEvidenceForTask(admin as unknown as EvidenceClient, userId, skillId, skillName),
+          4000,
+          "platform evidence",
+        ).catch(() => null);
+        if (!platformEvidence) return json({ error: "Could not check GitHub and Moodle evidence. Please try again." }, 503);
+        if (!hasRelevantTaskEvidence(platformEvidence)) {
+          return json({ error: NO_RELEVANT_TASK_DATA }, 422);
         }
-        const reposForEvidence = platformEvidence.githubRepos.length
-          ? platformEvidence.githubRepos
-          : repos;
+        const reposForEvidence = platformEvidence.githubRepos;
 
         let classification = {
           language: skillName,
@@ -842,6 +839,7 @@ Deno.serve(async (req) => {
         });
       }
 
+      const skillName = requestedSkillName;
       const { classification, evidence, evidenceMeta } = await collectSkillEvidence({
         skill,
         repos,

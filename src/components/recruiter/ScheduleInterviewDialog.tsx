@@ -53,7 +53,7 @@ export function ScheduleInterviewDialog({
   const [mode, setMode] = useState<InterviewMode>(INTERVIEW_MODE.VIDEO_CALL);
   const [locationOrLink, setLocationOrLink] = useState("");
   const [meetingLinkMode, setMeetingLinkMode] = useState<"automatic" | "manual">("automatic");
-  const [meetUnavailable, setMeetUnavailable] = useState(false);
+  const [meetUnavailable, setMeetUnavailable] = useState<string | null>(null);
   const [meetingLink, setMeetingLink] = useState("");
   const [notes, setNotes] = useState("");
   const [timeZone, setTimeZone] = useState(() => browserTimeZone());
@@ -67,7 +67,7 @@ export function ScheduleInterviewDialog({
     setLocationOrLink("");
     setMeetingLinkMode("automatic");
     setMeetingLink("");
-    setMeetUnavailable(false);
+    setMeetUnavailable(null);
     setNotes("");
     setTimeZone(browserTimeZone());
   }, [open, candidateId]);
@@ -108,6 +108,7 @@ export function ScheduleInterviewDialog({
       ? locationOrLink.trim()
       : meetingLinkMode === "manual" ? meetingLink.trim() : undefined;
 
+    setMeetUnavailable(null);
     setSubmitting(true);
     try {
       const interview = await scheduleInterviewApi({
@@ -141,7 +142,7 @@ export function ScheduleInterviewDialog({
     } catch (err) {
       if (mode === INTERVIEW_MODE.VIDEO_CALL && meetingLinkMode === "automatic" && err instanceof Error
         && /^(?:API 503: )?(?:Automatic Google Meet is unavailable|Google Calendar is not connected|Google Calendar (?:access expired|authorization failed|credentials are invalid))/i.test(err.message)) {
-        setMeetUnavailable(true);
+        setMeetUnavailable(err.message.replace(/^API 503: /i, ""));
         setMeetingLinkMode("manual");
         return;
       }
@@ -259,7 +260,7 @@ export function ScheduleInterviewDialog({
               </div>
               {meetUnavailable && (
                 <p className="mt-3 text-sm text-slate-700" role="alert">
-                  Automatic Google Meet is unavailable because the SIJIL admin Google Calendar connection is missing or needs re-authorization. An admin must reconnect at /admin/integrations, or enter a meeting URL here to send the invitation.
+                  {meetUnavailable}
                 </p>
               )}
               {meetingLinkMode === "manual" && (

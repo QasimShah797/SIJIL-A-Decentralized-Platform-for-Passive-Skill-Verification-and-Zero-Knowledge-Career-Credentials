@@ -494,7 +494,14 @@ export function PublicLinkDisclosure({
       issuerSignatureStatus === "unknown" ? "Verification pending" :
       issuerSignatureStatus === "missing" ? "Signature unavailable" : "Signature is invalid", confirmed: signatureValid },
     { label: "Blockchain Anchor", value: anchored ? "Anchored on-chain" :
-      anchorStatus === "pending" ? "Anchor pending" : anchorStatus === "failed" ? "Anchor failed" : "Anchor unconfirmed", confirmed: anchored },
+      anchorStatus === "pending" ? "Anchor pending"
+        : anchorStatus === "failed" ? "Anchor failed"
+        : anchorStatus === "not_on_ledger" ? "Not found on ledger"
+        : anchorStatus === "unavailable" ? "Blockchain unavailable"
+        : anchorStatus === "previously_anchored" ? "Anchor recorded · live check unavailable"
+        : anchorStatus === "hash_mismatch" ? "Anchor mismatch"
+        : anchorStatus === "revoked" ? "Revoked"
+        : "Anchor unconfirmed", confirmed: anchored },
     { label: "Credential Status", value: verified ? "Active" : credentialStatus, confirmed: verified },
   ];
 

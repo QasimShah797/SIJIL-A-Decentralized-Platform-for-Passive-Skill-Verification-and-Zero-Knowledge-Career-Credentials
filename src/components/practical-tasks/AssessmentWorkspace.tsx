@@ -11,6 +11,7 @@ import {
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { McqCodeStage } from "@/components/practical-tasks/PracticalTasksPagePanels";
 import {
+  canNavigateMcqQuestion,
   isResponsePresent,
   questionTypeOf,
   type AssessmentAnswerValue,
@@ -87,6 +88,7 @@ export function AssessmentWorkspace({
   const expired = new Set(expiredIds);
   const previousIndex = questions.reduce((previous, item, index) => index < currentIndex && !expired.has(item.id) ? index : previous, -1);
   const nextIndex = questions.findIndex((item, index) => index > currentIndex && !expired.has(item.id));
+  const canGoNext = nextIndex >= 0 && canNavigateMcqQuestion(questions, answers, currentIndex, nextIndex);
   const questionLocked = evaluating || remainingMs <= 0;
   const flagged = new Set(flaggedIds);
 
@@ -143,7 +145,7 @@ export function AssessmentWorkspace({
       if (event.key === "ArrowLeft" && previousIndex >= 0) {
         event.preventDefault();
         onJump(previousIndex);
-      } else if (event.key === "ArrowRight" && nextIndex >= 0) {
+      } else if (event.key === "ArrowRight" && canGoNext) {
         event.preventDefault();
         onJump(nextIndex);
       } else if (key === "f") {
@@ -153,7 +155,7 @@ export function AssessmentWorkspace({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [question, reviewing, confirming, quitting, navOpen, evaluating, questionLocked, answers, previousIndex, nextIndex, onAnswer, onJump, onFlag]);
+  }, [question, reviewing, confirming, quitting, navOpen, evaluating, questionLocked, answers, previousIndex, nextIndex, canGoNext, onAnswer, onJump, onFlag]);
 
   const navigator = (
     <QuestionNavigator
@@ -222,6 +224,7 @@ export function AssessmentWorkspace({
             <ReviewPane
               questions={questions}
               answers={answers}
+              currentIndex={currentIndex}
               flagged={flagged}
               expired={expired}
               counts={counts}
@@ -351,7 +354,7 @@ export function AssessmentWorkspace({
           ) : nextIndex < 0 ? (
             <Button className="rounded-xl bg-sijil-blue hover:bg-sijil-blue" onClick={() => setReviewing(true)}>Review</Button>
           ) : (
-            <Button className="rounded-xl bg-sijil-blue hover:bg-sijil-blue" disabled={evaluating} onClick={() => onJump(nextIndex)}>
+            <Button className="rounded-xl bg-sijil-blue hover:bg-sijil-blue" disabled={evaluating || !canGoNext} onClick={() => onJump(nextIndex)}>
               Next <ChevronRight className="ml-1 h-4 w-4" />
             </Button>
           )}
@@ -447,7 +450,7 @@ function QuestionNavigator({
               className={cn("exam-nav", `exam-nav--${state}`)}
               aria-current={index === currentIndex ? "step" : undefined}
               aria-label={`Question ${index + 1}, ${state}`}
-              disabled={expired.has(item.id)}
+              disabled={expired.has(item.id) || !canNavigateMcqQuestion(questions, answers, currentIndex, index)}
               onClick={() => onJump(index)}
             >
               {index + 1}
@@ -470,6 +473,7 @@ function QuestionNavigator({
 function ReviewPane({
   questions,
   answers,
+  currentIndex,
   flagged,
   expired,
   counts,
@@ -479,6 +483,7 @@ function ReviewPane({
 }: {
   questions: McqQuestion[];
   answers: Record<string, AssessmentAnswerValue | undefined>;
+  currentIndex: number;
   flagged: Set<string>;
   expired: Set<string>;
   counts: { answered: number; unanswered: number; flagged: number };
@@ -504,7 +509,7 @@ function ReviewPane({
       <ul className="mt-4 space-y-2">
         {questions.map((item, index) => (
           <li key={item.id}>
-            <button type="button" className="flex w-full items-center justify-between gap-3 rounded-xl border border-[#e2e8f0] bg-white px-3 py-2 text-left" disabled={expired.has(item.id)} onClick={() => onJump(index)}>
+            <button type="button" className="flex w-full items-center justify-between gap-3 rounded-xl border border-[#e2e8f0] bg-white px-3 py-2 text-left" disabled={expired.has(item.id) || !canNavigateMcqQuestion(questions, answers, currentIndex, index)} onClick={() => onJump(index)}>
               <span className="text-sm font-medium">{index + 1}. {TYPE_LABEL[questionTypeOf(item)]}</span>
               <span className="text-xs text-[#64748b]">
                 {isResponsePresent(answers[item.id]) ? "Answered" : expired.has(item.id) ? "Time expired" : flagged.has(item.id) ? "Flagged" : "Unanswered"}

@@ -39,7 +39,7 @@ export function presentBlockchainAnchor(
     case "failed":
       return { label: "Anchor submission failed", badge: "Failed", positive: false };
     case "missing":
-      return { label: "Not found on ledger", badge: "Not submitted", positive: false };
+      return { label: "Not found on ledger", badge: "Not found on ledger", positive: false };
     case "hash_mismatch":
       return { label: "Anchor mismatch", badge: "Failed", positive: false };
     case "unavailable":

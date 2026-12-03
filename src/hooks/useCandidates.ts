@@ -5,9 +5,6 @@ import { getCandidateProfileFieldsApi } from "@/services/api/recruiter.api";
 import type { CandidateSkill } from "@/lib/sijil-data";
 import { formatSupabaseError } from "@/lib/utils";
 
-const API_DOWN_MESSAGE =
-  "The SIJIL API is not running on http://localhost:5000, and no learners were loaded from Supabase. Start the backend with `cd backend && npm run dev`, then refresh.";
-
 export function useCandidates() {
   const [candidates, setCandidates] = useState<CandidateView[]>([]);
   const [candidateSkills, setCandidateSkills] = useState<Record<string, CandidateSkill[]>>({});
@@ -18,35 +15,10 @@ export function useCandidates() {
     if (!options?.silent) setLoading(true);
     setError(null);
     try {
-      let viaApi: CandidateView[] | null = null;
-      let apiDown = false;
-      if (isApiEnabled()) {
-        try {
-          viaApi = await apiRequest<CandidateView[]>("/recruiter/search");
-        } catch {
-          apiDown = true;
-        }
-      }
-
-      if (viaApi === null) {
-        setCandidates([]);
-        setCandidateSkills({});
-        setError(apiDown || !isApiEnabled() ? API_DOWN_MESSAGE : null);
-        return;
-      }
-
-      const cs: Record<string, CandidateSkill[]> = {};
-      let c: CandidateView[] = viaApi;
-
-      if (c.length === 0 && apiDown) {
-        setCandidates([]);
-        setCandidateSkills({});
-        setError(API_DOWN_MESSAGE);
-        return;
-      }
+      const candidates = await apiRequest<CandidateView[]>("/recruiter/search");
 
       const cardFields = new Map<string, Pick<CandidateView, "avatarUrl" | "skillsSummary" | "careerGoal">>();
-      const ids = c.map((candidate) => candidate.id);
+      const ids = candidates.map((candidate) => candidate.id);
 
       if (isApiEnabled()) {
         try {
@@ -68,19 +40,14 @@ export function useCandidates() {
         }
       }
 
-      c = applyCandidateCardFields(c, cardFields)
+      const visibleCandidates = applyCandidateCardFields(candidates, cardFields)
         .filter((candidate) => (candidate.credentialCount ?? 0) > 0);
 
-      setCandidates(c);
-      setCandidateSkills(cs);
+      setCandidates(visibleCandidates);
     } catch (err) {
       setCandidates([]);
       setCandidateSkills({});
-      setError(
-        isApiEnabled()
-          ? `${API_DOWN_MESSAGE} ${formatSupabaseError(err)}`
-          : formatSupabaseError(err),
-      );
+      setError(formatSupabaseError(err));
     } finally {
       setLoading(false);
     }

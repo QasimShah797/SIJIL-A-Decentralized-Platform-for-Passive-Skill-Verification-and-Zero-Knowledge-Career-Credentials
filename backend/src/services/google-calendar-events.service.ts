@@ -3,6 +3,7 @@
  * Recruiters never supply Google credentials. Tokens never leave the backend.
  */
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { getServiceSupabase } from "../config/supabase";
 import {
   GOOGLE_OAUTH_TOKEN_URL,
@@ -13,6 +14,7 @@ import { decryptSecret, encryptSecret, redactSecretsForLog } from "../utils/toke
 
 const CALENDAR_EVENTS_URL = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
 const ACCESS_TOKEN_SKEW_MS = 60_000;
+const CONFERENCE_POLL_DELAYS_MS = [500, 1000, 2000, 3000];
 
 export type CreateMeetEventInput = {
   summary: string;
@@ -212,24 +214,47 @@ export async function createGoogleMeetEvent(
   }
 
   const eventId = typeof json.id === "string" ? json.id : null;
-  const hangoutLink = typeof json.hangoutLink === "string" ? json.hangoutLink : null;
-  const entryPoints = (json.conferenceData as { entryPoints?: Array<{ entryPointType?: string; uri?: string }> } | undefined)
-    ?.entryPoints;
-  const videoEntry = entryPoints?.find((e) => e.entryPointType === "video" && typeof e.uri === "string");
-  const meetUrl = hangoutLink || videoEntry?.uri || null;
-  const htmlLink = typeof json.htmlLink === "string" ? json.htmlLink : null;
+  if (!eventId) {
+    throw new AppError("Google Calendar did not return an event ID for this interview", 503);
+  }
 
-  if (!eventId || !meetUrl) {
-    if (eventId) {
-      await deleteGoogleCalendarEventQuietly(eventId);
+  let event = json;
+  let meetUrl = extractMeetUrlFromEventPayload(event);
+  try {
+    for (const waitMs of CONFERENCE_POLL_DELAYS_MS) {
+      if (meetUrl || conferenceStatus(event) !== "pending") break;
+      await delay(waitMs);
+      const poll = await fetch(`${CALENDAR_EVENTS_URL}/${encodeURIComponent(eventId)}`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(2000),
+      });
+      if (poll.status === 429 || poll.status >= 500) continue;
+      if (!poll.ok) throw new Error(`Calendar event lookup returned ${poll.status}`);
+      event = await poll.json() as Record<string, unknown>;
+      meetUrl = extractMeetUrlFromEventPayload(event);
     }
+  } catch {
+    await deleteGoogleCalendarEventQuietly(eventId);
+    throw new AppError("Could not check the Google Meet link. Please try again.", 503);
+  }
+
+  if (!meetUrl) {
+    await deleteGoogleCalendarEventQuietly(eventId);
     throw new AppError(
-      "Google Calendar created an event without a Meet link. Check that Meet is enabled for the SIJIL Google account.",
+      conferenceStatus(event) === "pending"
+        ? "Google Calendar did not finish generating the Meet link in time. Please try again."
+        : "Google Calendar created an event without a Meet link. Check that Meet is enabled for the SIJIL Google account.",
       503,
     );
   }
 
-  return { eventId, meetUrl, htmlLink };
+  const htmlLink = event.htmlLink ?? json.htmlLink;
+  return { eventId, meetUrl, htmlLink: typeof htmlLink === "string" ? htmlLink : null };
+}
+
+function conferenceStatus(event: Record<string, unknown>): string | undefined {
+  const conference = event.conferenceData as { createRequest?: { status?: { statusCode?: string } } } | undefined;
+  return conference?.createRequest?.status?.statusCode;
 }
 
 export async function deleteGoogleCalendarEventQuietly(eventId: string): Promise<void> {
@@ -245,7 +270,7 @@ export async function deleteGoogleCalendarEventQuietly(eventId: string): Promise
   }
 }
 
-/** Test helper: extract Meet URL from a Calendar API-shaped payload without network. */
+/** Extract the meeting link from a Calendar event response. */
 export function extractMeetUrlFromEventPayload(payload: Record<string, unknown>): string | null {
   if (typeof payload.hangoutLink === "string" && payload.hangoutLink) return payload.hangoutLink;
   const entryPoints = (payload.conferenceData as { entryPoints?: Array<{ entryPointType?: string; uri?: string }> } | undefined)

@@ -5,6 +5,7 @@
 import { apiRequest } from "./client";
 
 export type GoogleCalendarStatus = {
+  configured?: boolean;
   connected: boolean;
   googleEmail: string | null;
   tokenStatus: "active" | "needs_reauth" | "revoked" | null;

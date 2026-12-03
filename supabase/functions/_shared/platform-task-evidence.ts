@@ -1,25 +1,15 @@
-import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.95.0";
-import type { RepoRef } from "./github-task-pipeline.ts";
-
 type QueryRow = Record<string, unknown>;
+type QueryResult<T> = { data: T | null; error: { message: string } | null };
+interface EvidenceQuery extends PromiseLike<QueryResult<QueryRow[]>> {
+  eq(column: string, value: string): EvidenceQuery;
+  order(column: string, options: { ascending: boolean }): EvidenceQuery;
+  limit(count: number): EvidenceQuery;
+  maybeSingle(): PromiseLike<QueryResult<QueryRow>>;
+}
 
-const SKILL_LANGUAGE_ALIASES: Record<string, string[]> = {
-  postgresql: ["sql", "postgres", "plpgsql"],
-  postgres: ["sql", "postgresql", "plpgsql"],
-  sql: ["postgresql", "postgres", "plpgsql", "mysql"],
-  mysql: ["sql"],
-  react: ["javascript", "typescript", "jsx", "tsx"],
-  "react.js": ["javascript", "typescript", "react", "jsx"],
-  reactjs: ["javascript", "typescript", "react"],
-  node: ["javascript", "typescript"],
-  "node.js": ["javascript", "typescript"],
-  express: ["javascript", "typescript", "node"],
-  vue: ["javascript", "typescript"],
-  angular: ["javascript", "typescript"],
-  typescript: ["javascript"],
-  javascript: ["typescript"],
-  python: ["django", "flask"],
-};
+export interface EvidenceClient {
+  from(table: string): { select(columns: string): EvidenceQuery };
+}
 
 function textValue(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
@@ -33,10 +23,8 @@ export function matchesCompetencyName(value: unknown, competencyName: string): b
   const left = normalizedText(value);
   const right = normalizedText(competencyName);
   if (!left || !right) return false;
-  if (left === right || left.includes(right) || right.includes(left)) return true;
-
-  const aliases = SKILL_LANGUAGE_ALIASES[right] ?? [];
-  return aliases.some((alias) => left === alias || left.includes(alias) || alias.includes(left));
+  const escaped = right.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|[^a-z0-9+#])${escaped}(?=$|[^a-z0-9+#])`).test(left);
 }
 
 function matchesCompetencyTags(tags: unknown, competencyName: string): boolean {
@@ -55,7 +43,7 @@ function matchesCompetencyTags(tags: unknown, competencyName: string): boolean {
 
 async function safeFetchArray(
   label: string,
-  run: () => Promise<{ data: QueryRow[] | null; error: { message: string } | null }>,
+  run: () => PromiseLike<QueryResult<QueryRow[]>>,
 ): Promise<QueryRow[]> {
   const { data, error } = await run();
   if (error) {
@@ -67,7 +55,7 @@ async function safeFetchArray(
 
 async function safeFetchSingle(
   label: string,
-  run: () => Promise<{ data: QueryRow | null; error: { message: string } | null }>,
+  run: () => PromiseLike<QueryResult<QueryRow>>,
 ): Promise<QueryRow | null> {
   const { data, error } = await run();
   if (error) {
@@ -78,7 +66,7 @@ async function safeFetchSingle(
 }
 
 export type PlatformTaskEvidence = {
-  githubRepos: RepoRef[];
+  githubRepos: { name?: string; full_name?: string; github_url?: string; language: string | null }[];
   promptBlock: string;
   sources: {
     github: string[];
@@ -90,7 +78,7 @@ export type PlatformTaskEvidence = {
 };
 
 export async function collectPlatformEvidenceForTask(
-  admin: SupabaseClient,
+  admin: EvidenceClient,
   userId: string,
   skillId: string | undefined,
   competencyName: string,
@@ -103,6 +91,7 @@ export async function collectPlatformEvidenceForTask(
     moodleAssignmentsRaw,
     moodleCoursesRaw,
     moodleGradesRaw,
+    importedMoodleRaw,
     supportingRaw,
     linkedinRow,
     learnerProfile,
@@ -130,7 +119,7 @@ export async function collectPlatformEvidenceForTask(
     safeFetchArray("lms_evidence task evidence", () =>
       admin
         .from("lms_evidence")
-        .select("title, source, course_name, course_code, grade, completion_status, text_preview, linked_skill_id")
+        .select("source, course_name, course_code, grade, completion_status, text_preview, linked_skill_id")
         .eq("user_id", userId),
     ),
     safeFetchArray("moodle_assignments task evidence", () =>
@@ -149,6 +138,12 @@ export async function collectPlatformEvidenceForTask(
       admin
         .from("moodle_grades")
         .select("item_name, item_type, grade, grade_formatted")
+        .eq("user_id", userId),
+    ),
+    safeFetchArray("imported_lms_evidence task evidence", () =>
+      admin
+        .from("imported_lms_evidence")
+        .select("source, course_name, activity_name")
         .eq("user_id", userId),
     ),
     safeFetchArray("supporting_records task evidence", () =>
@@ -209,7 +204,6 @@ export async function collectPlatformEvidenceForTask(
     (skillId && textValue(row.linked_skill_id) === skillId)
     || matchesCompetencyName(row.course_name, competencyName)
     || matchesCompetencyName(row.course_code, competencyName)
-    || matchesCompetencyName(row.title, competencyName)
     || matchesCompetencyName(row.text_preview, competencyName),
   );
 
@@ -243,7 +237,7 @@ export async function collectPlatformEvidenceForTask(
       `${textValue(row.activity_type) || "activity"}: ${textValue(row.activity_title) || textValue(row.repo_name)}`,
     ),
     ...evidenceRecords
-      .filter((row) => normalizedText(row.source) !== "lms")
+      .filter((row) => /^github\b/.test(normalizedText(row.source)))
       .slice(0, 5)
       .map((row) =>
         `${textValue(row.source) || "Evidence"}: ${textValue(row.repository_name) || textValue(row.description) || "record"} (${textValue(row.language) || "unknown language"})`,
@@ -251,13 +245,19 @@ export async function collectPlatformEvidenceForTask(
   ];
 
   const lmsLines = lmsEvidence.slice(0, 8).map((row) => {
-    const title = textValue(row.title) || textValue(row.course_name) || "LMS item";
+    const title = textValue(row.course_name) || textValue(row.course_code) || "LMS item";
     const grade = textValue(row.grade);
     const status = textValue(row.completion_status);
     return [title, textValue(row.source) || "LMS", grade, status].filter(Boolean).join(" · ");
   });
 
   const moodleLines = [
+    ...lmsEvidence.filter((row) => /\bmoodle\b/.test(normalizedText(row.source))).slice(0, 5)
+      .map((row) => textValue(row.course_name) || textValue(row.course_code) || "Moodle activity"),
+    ...importedMoodleRaw.filter((row) =>
+      /\bmoodle\b/.test(normalizedText(row.source))
+      && (matchesCompetencyName(row.course_name, competencyName) || matchesCompetencyName(row.activity_name, competencyName))
+    ).slice(0, 5).map((row) => textValue(row.activity_name) || textValue(row.course_name)),
     ...moodleCourses.slice(0, 5).map((row) =>
       `Course: ${textValue(row.fullname) || textValue(row.shortname)}`,
     ),
@@ -315,4 +315,10 @@ export async function collectPlatformEvidenceForTask(
       linkedin,
     },
   };
+}
+
+export const NO_RELEVANT_TASK_DATA = "No relevant data available";
+
+export function hasRelevantTaskEvidence(evidence: PlatformTaskEvidence): boolean {
+  return evidence.sources.github.length > 0 || evidence.sources.moodle.length > 0;
 }

@@ -15,6 +15,7 @@ import sijilLogo from "@/assets/sijil-logo.png";
 
 function statusLabel(status: GoogleCalendarStatus | null): string {
   if (!status) return "Unknown";
+  if (status.configured === false) return "OAuth settings missing on this backend";
   if (status.connected && status.tokenStatus === "active") return "Connected";
   if (status.tokenStatus === "needs_reauth") return "Needs re-authorization";
   if (status.tokenStatus === "revoked") return "Revoked";
@@ -179,7 +180,7 @@ export default function AdminIntegrations() {
           </div>
 
           <div className="mt-6 flex flex-wrap gap-2">
-            <Button type="button" onClick={() => void onConnect()} disabled={busy || loading}>
+            <Button type="button" onClick={() => void onConnect()} disabled={busy || loading || status?.configured === false}>
               <Link2 className="mr-2 h-4 w-4" />
               {connected || needsReauth ? "Reconnect Google Calendar" : "Connect Google Calendar"}
             </Button>

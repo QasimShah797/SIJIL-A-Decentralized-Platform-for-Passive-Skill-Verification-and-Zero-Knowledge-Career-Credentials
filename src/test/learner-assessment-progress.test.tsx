@@ -7,6 +7,7 @@ import type { McqAttemptResultRow } from "@/lib/db/practical-attempts";
 import { buildValidationSummary } from "@/lib/db/validation";
 import { apiRequest } from "@/services/api/client";
 import type { DeclaredSkill } from "@/lib/sijil-data";
+import { collectPlatformEvidenceForTask, hasRelevantTaskEvidence, type EvidenceClient } from "../../supabase/functions/_shared/platform-task-evidence";
 
 vi.mock("@/integrations/supabase/client", () => ({ supabase: { from: vi.fn() } }));
 vi.mock("@/lib/db/credentials", () => ({ fetchCredentials: async () => [] }));
@@ -93,6 +94,14 @@ describe("learner assessment progress", () => {
       };
       return query as unknown as ReturnType<typeof supabase.from>;
     });
+  });
+
+  it("requires relevant source evidence for HTML5 even when another GitHub skill has evidence", async () => {
+    const db = supabase as unknown as EvidenceClient;
+    const html = await collectPlatformEvidenceForTask(db, "learner-1", "html5", "HTML5");
+    const typescript = await collectPlatformEvidenceForTask(db, "learner-1", skill.id, skill.name);
+    expect(hasRelevantTaskEvidence(html)).toBe(false);
+    expect(hasRelevantTaskEvidence(typescript)).toBe(true);
   });
 
   it("counts the completed 10% attempt even when a retake is in progress", async () => {

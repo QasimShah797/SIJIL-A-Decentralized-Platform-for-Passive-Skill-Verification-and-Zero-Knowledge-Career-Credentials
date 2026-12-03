@@ -81,6 +81,16 @@ export type McqProgress = {
 export type TaskMode = "MCQ" | "Coding";
 
 export const MCQ_SECONDS_PER_QUESTION = 30;
+
+export function canNavigateMcqQuestion(
+  questions: readonly { id: string }[],
+  answers: Readonly<Record<string, unknown>>,
+  fromIndex: number,
+  toIndex: number,
+): boolean {
+  return toIndex <= fromIndex
+    || questions.slice(0, toIndex).every((question) => isResponsePresent(answers[question.id]));
+}
 export const MCQ_CONCEPT_COUNT = 10;
 export const MCQ_CODE_COUNT = 4;
 

@@ -10,6 +10,7 @@ import {
   GOOGLE_OAUTH_TOKEN_URL,
   GOOGLE_OAUTH_USERINFO_URL,
   buildGoogleCalendarAuthorizeUrl,
+  getGoogleCalendarOAuthConfig,
   requireGoogleCalendarOAuthConfig,
   type GoogleCalendarOAuthConfig,
 } from "../config/google-calendar";
@@ -20,6 +21,7 @@ import { decryptSecret, encryptSecret, redactSecretsForLog } from "../utils/toke
 const STATE_TTL_MS = 10 * 60 * 1000;
 
 export type GoogleCalendarConnectionStatus = {
+  configured: boolean;
   connected: boolean;
   googleEmail: string | null;
   tokenStatus: "active" | "needs_reauth" | "revoked" | null;
@@ -260,6 +262,7 @@ export async function completeAdminConnectCallback(input: {
 }
 
 export async function getGoogleCalendarConnectionStatus(): Promise<GoogleCalendarConnectionStatus> {
+  const configured = Boolean(getGoogleCalendarOAuthConfig());
   const { data, error } = await db()
     .from("google_calendar_connections")
     .select("google_account_email, token_status, connected_at")
@@ -269,20 +272,20 @@ export async function getGoogleCalendarConnectionStatus(): Promise<GoogleCalenda
   if (error) {
     // Table missing until migration is applied.
     if (error.code === "42P01" || /does not exist/i.test(error.message)) {
-      return { connected: false, googleEmail: null, tokenStatus: null, connectedAt: null };
+      return { configured, connected: false, googleEmail: null, tokenStatus: null, connectedAt: null };
     }
     throw new AppError("Could not read Google Calendar connection status", 500);
   }
 
   if (!data) {
-    return { connected: false, googleEmail: null, tokenStatus: null, connectedAt: null };
+    return { configured, connected: false, googleEmail: null, tokenStatus: null, connectedAt: null };
   }
 
   const tokenStatus = (data.token_status as GoogleCalendarConnectionStatus["tokenStatus"]) ?? null;
-  const connected = tokenStatus === "active";
   return {
-    connected,
-    googleEmail: connected ? (data.google_account_email as string) : (data.google_account_email as string),
+    configured,
+    connected: configured && tokenStatus === "active",
+    googleEmail: data.google_account_email as string | null,
     tokenStatus,
     connectedAt: (data.connected_at as string) ?? null,
   };

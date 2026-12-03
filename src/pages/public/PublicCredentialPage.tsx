@@ -45,6 +45,11 @@ export default function PublicCredentialPage() {
   } | undefined;
   const signature = payload?.issuerSignatureStatus;
   const evidence = summary?.evidence ?? [];
+  const anchorStatus = credential?.ledgerStatus === "verified" ? "anchored"
+    : credential?.ledgerStatus === "pending_anchor" ? "pending"
+    : credential?.ledgerStatus === "ledger_missing" ? "not_on_ledger"
+    : credential?.ledgerStatus === "ledger_unavailable" ? "unavailable"
+    : null;
 
   return (
     <PublicSurfaceLayout accent="strong">
@@ -68,7 +73,7 @@ export default function PublicCredentialPage() {
             credentialId={summary?.credentialId}
             credentialStatus={credential.ledgerStatus === "tampered" ? "Invalid" : signature === "valid" ? "Active" : "Unconfirmed"}
             issuerSignatureStatus={signature === "valid" || signature === "invalid" ? signature : "unknown"}
-            anchorStatus={credential.ledgerStatus === "verified" ? "anchored" : credential.ledgerStatus === "pending_anchor" ? "pending" : null}
+            anchorStatus={anchorStatus}
             credentialVerified={credential.verified}
             selectedFields={credential.selectedFields}
             issuedEvidence={evidence}

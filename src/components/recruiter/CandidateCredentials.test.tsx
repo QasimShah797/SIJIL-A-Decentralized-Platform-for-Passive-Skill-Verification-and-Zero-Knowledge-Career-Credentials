@@ -28,7 +28,7 @@ describe("presentBlockchainAnchor", () => {
       badge: "Blockchain unavailable",
       positive: false,
     });
-    expect(presentBlockchainAnchor("missing", null).badge).toBe("Not submitted");
+    expect(presentBlockchainAnchor("missing", null).badge).toBe("Not found on ledger");
     expect(presentBlockchainAnchor("hash_mismatch", null).badge).toBe("Failed");
   });
 });

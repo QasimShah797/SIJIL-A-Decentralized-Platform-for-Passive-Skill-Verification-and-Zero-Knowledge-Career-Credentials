@@ -12,7 +12,12 @@ import { Play, Lock, Send, RefreshCcw, ChevronRight, ChevronLeft, Flag, Search, 
 import { daysSince, type DeclaredSkill, type AttemptRecord } from "@/lib/sijil-data";
 import { useDeclaredSkills } from "@/hooks/useLearnerData";
 import { useAuth } from "@/hooks/useAuth";
-import { useGitHub } from "@/hooks/useGitHub";
+import {
+  collectPlatformEvidenceForTask,
+  hasRelevantTaskEvidence,
+  NO_RELEVANT_TASK_DATA,
+  type EvidenceClient,
+} from "../../../supabase/functions/_shared/platform-task-evidence";
 import {
   AttemptMarksTimeline,
   AttemptTimelinePanel,
@@ -60,6 +65,7 @@ import {
   isResponsePresent,
   MCQ_SECONDS_PER_QUESTION,
   totalMcqSeconds,
+  canNavigateMcqQuestion,
   moveMcqQuestionTimer,
   type AssessmentAnswerValue,
   mcqResultLabel,
@@ -232,7 +238,6 @@ export default function PracticalTask() {
   const { user } = useAuth();
   const userId = user?.id;
   const { skills, loading: skillsLoading } = useDeclaredSkills();
-  const { repos } = useGitHub();
   const [taskFilter, setTaskFilter] = useState<TaskFilter>("all");
   const [attemptsMap, setAttemptsMap] = useState<Record<string, AttemptRecord>>({});
   const [mcqResultsMap, setMcqResultsMap] = useState<Record<string, McqAttemptResultRow>>({});
@@ -658,6 +663,7 @@ export default function PracticalTask() {
     const from = task.questions[currentQuestionIndex];
     const next = task.questions[index];
     if (!from || !next || index === currentQuestionIndex || remainingByQuestion[next.id] === 0) return;
+    if (!canNavigateMcqQuestion(task.questions, answers, currentQuestionIndex, index)) return;
     const time = Date.now();
     const timer = moveMcqQuestionTimer(remainingByQuestion, from.id, questionEndsAt, next.id, time);
     setNow(time);
@@ -673,10 +679,12 @@ export default function PracticalTask() {
       return;
     }
     if (remainingByQuestion[currentQuestion.id] === 0) return;
-    const nextIndex = task.questions.findIndex((item, index) =>
-      index > currentQuestionIndex && remainingByQuestion[item.id] !== 0,
-    );
-    const earlierIndex = nextIndex < 0 ? task.questions.findIndex((item, index) =>
+    const answered = isResponsePresent(answers[currentQuestion.id]);
+    const nextIndex = answered ? task.questions.findIndex((item, index) =>
+      index > currentQuestionIndex && remainingByQuestion[item.id] !== 0
+      && canNavigateMcqQuestion(task.questions, answers, currentQuestionIndex, index),
+    ) : -1;
+    const earlierIndex = answered && nextIndex < 0 ? task.questions.findIndex((item, index) =>
       index < currentQuestionIndex && remainingByQuestion[item.id] !== 0 && !isResponsePresent(answers[item.id]),
     ) : -1;
     if (nextIndex >= 0 || earlierIndex >= 0) {
@@ -831,13 +839,26 @@ export default function PracticalTask() {
   ]);
 
   const startMcqAttempt = async () => {
-    if (!activeSkill) return;
+    if (!activeSkill || !userId || generatingMcqs) return;
 
     resetPracticalTaskState(activeSkill.id);
     setGeneratingMcqs(true);
     setPanelMode("mcq");
 
     try {
+      const evidence = await collectPlatformEvidenceForTask(
+        supabase as unknown as EvidenceClient, userId, activeSkill.id, activeSkill.name,
+      );
+      if (!hasRelevantTaskEvidence(evidence)) {
+        setGenerateError(NO_RELEVANT_TASK_DATA);
+        setPanelMode("start");
+        return;
+      }
+      const repos = evidence.githubRepos.map((repo) => ({
+        name: repo.name ?? "",
+        full_name: repo.full_name ?? "",
+        language: repo.language,
+      }));
       const generatedTask = await generateSecureMcqTask(activeSkill, repos, invokeRapidTask);
       setTask(generatedTask);
 
@@ -874,7 +895,7 @@ export default function PracticalTask() {
       void persistProgress(rec, generatedTask, {}, 0, deadline, {});
       toast({
         title: "MCQ ready",
-        description: `${generatedTask.questions.length} closed-ended questions · ${MCQ_SECONDS_PER_QUESTION}s per question.`,
+        description: `${generatedTask.questions.length} questions · ${MCQ_SECONDS_PER_QUESTION}s per question. An unanswered question submits the attempt when its timer ends.`,
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -931,7 +952,7 @@ export default function PracticalTask() {
     if (!currentAnswerSelected) {
       toast({
         title: "Select an answer",
-        description: "Choose an option, or wait for the timer to move on.",
+        description: "Choose an option before moving to the next question.",
         variant: "destructive",
       });
       return;

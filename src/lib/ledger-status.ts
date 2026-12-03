@@ -14,10 +14,11 @@ export type LedgerVerifyDetail = "legacy_unverified_evidence";
 
 export type LedgerDisplayLabel = LedgerVerifyStatus | LedgerVerifyDetail;
 
-/** Backend ledger-verified anchor state (`ledgerAnchorStatus`) or legacy database `anchorStatus`. */
+/** Wallet presentation states for live ledger results and recorded anchor metadata. */
 export type WalletAnchorStatus =
   | "pending"
   | "anchored"
+  | "previously_anchored"
   | "failed"
   | "not_on_ledger"
   | "hash_mismatch"
@@ -54,6 +55,7 @@ const LEGACY_UNVERIFIED_BADGE: LedgerStatusBadge = {
 const WALLET_ANCHOR_BADGE: Record<WalletAnchorStatus, WalletAnchorBadge> = {
   pending: { variant: "pending", label: "Fabric: anchor pending" },
   anchored: { variant: "verified", label: "Fabric: anchored" },
+  previously_anchored: { variant: "warning", label: "Fabric: anchor recorded, live check unavailable" },
   failed: { variant: "destructive", label: "Fabric: anchor failed" },
   not_on_ledger: { variant: "warning", label: "Fabric: not found on ledger" },
   hash_mismatch: { variant: "destructive", label: "Fabric: hash mismatch" },
@@ -106,4 +108,14 @@ export function mapWalletAnchorStatus(status: string | null | undefined): Wallet
     return WALLET_ANCHOR_BADGE[status as WalletAnchorStatus];
   }
   return null;
+}
+
+export function walletAnchorDisplayStatus(
+  live?: string | null,
+  stored?: string | null,
+): string | null {
+  if (stored === "anchored" && (!live || live === "unavailable" || live === "pending")) {
+    return "previously_anchored";
+  }
+  return live ?? stored ?? null;
 }
